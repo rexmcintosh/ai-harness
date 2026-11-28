@@ -71,6 +71,23 @@ Capture off for one command: `ALERT_INBOX_DIR=off`.
    database key and an OS sandbox) and accepted both gaps. Back to diagnose: set
    `mode = "diagnose"` and merge, or `touch ~/.local/state/alert-watch/PAUSED`.
 
+## Replies from Telegram
+
+Reply to any alert-watch note (or write to @meettrack_bot) in Telegram. Each minute
+`python3 -m alertwatch.telegram_in` reads the bot's new messages. Only a text message
+from Rex's user id (`rex_user_id`), in his private chat, not older than
+`reply_max_age_s` (6 hours), is kept; the first pass ever skips what was waiting. It
+goes to the inbox as source `rex-telegram` with the note it replies to, and Rex gets
+"got your message" with what it waits for, if anything. The dispatcher runs it alone,
+before any report and past the run caps. His words are the instruction: "do it: ..."
+approves that step, a database write included (only such a message, in act mode and
+under 6 hours old, runs without `MEETTRACK_DB_READ_ONLY`). Never: messages to anyone, keys or tokens, denied paths; the merge cap holds.
+The run always answers with a note. State: `telegram-in.json` (the update offset).
+
+```
+* * * * *  cd /home/dev/projects/ai-harness && /usr/bin/flock -n /home/dev/.local/state/alert-watch/telegram-in.lock /usr/bin/python3 -m alertwatch.telegram_in >> /home/dev/.local/state/alert-watch/telegram-in.log 2>&1
+```
+
 ### Cron line (stage 2)
 
 ```

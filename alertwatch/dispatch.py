@@ -33,7 +33,8 @@ CHECK_MAX_DELAY_S = 24 * 3600
 CHECK_LOOKBACK_H = 3650 * 24  # every retained run: a run with an unenqueued check is never pruned
 PIPE_DRAIN_S = 10
 BATCH_MAX = 20  # reports per run (each cut to REPORT_MAX); the rest wait for the next pass
-VERDICTS = ("fixed", "live_step", "needs_rex", "not_a_failure", "same_as_run")
+VERDICTS = ("fixed", "live_step", "needs_rex", "not_a_failure", "same_as_run", "answered")
+REX_SOURCE = "rex-telegram"  # alertwatch/telegram_in.py
 
 # Always denied, in both modes. backlog-run's DENY_RULES (pushes, remotes, gh,
 # deploy CLIs, curl, wget, ssh, crontab, systemctl, sudo, docker, tg-send, mail,
@@ -152,7 +153,31 @@ _ENV_KEEP = ("HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "S
              "PATH", "TMPDIR", "XDG_RUNTIME_DIR", "SSH_AUTH_SOCK")
 
 
-def run_env(cfg: Config, run_id: str = "") -> dict:
+_DO_IT_RE = re.compile(r"^\s*do it\s*:\s*\S", re.IGNORECASE)
+
+
+def rex_may_write(entry: dict, cfg: Config | None = None, now: float | None = None) -> bool:
+    """Only Rex's "do it: <step>" can approve a write; a question stays read-only. With
+    `cfg`: only in act mode, and only while the message is younger than
+    reply_max_age_s (one that waited out a pause or a login approves nothing)."""
+    if not _DO_IT_RE.match(str(entry.get("text") or "")):
+        return False
+    if cfg is None:
+        return True
+    if cfg.mode != "act":
+        return False
+    try:
+        sent = float(entry["tg_date"])    # when Rex sent it (Telegram's clock), not when read
+    except (KeyError, TypeError, ValueError):
+        return False
+    age = (time.time() if now is None else now) - sent
+    return -300 <= age <= cfg.reply_max_age_s
+
+
+def run_env(cfg: Config, run_id: str = "", rex: bool = False, rex_write: bool = False) -> dict:
+    """`rex`: a run on Rex's own message (ALERT_WATCH_REX=1, POLICY.md). `rex_write`:
+    his message starts with "do it", so it may approve a database write and
+    MEETTRACK_DB_READ_ONLY is not set."""
     env = {k: os.environ[k] for k in _ENV_KEEP if os.environ.get(k)}
     local_bin = str(Path.home() / ".local" / "bin")
     parts = [local_bin] + [p for p in env.get("PATH", "/usr/bin:/bin").split(":") if p and p != local_bin]
@@ -160,6 +185,10 @@ def run_env(cfg: Config, run_id: str = "") -> dict:
                 "MEETTRACK_DB_READ_ONLY": "1", "ALERT_WATCH_RUN_ID": run_id,
                 "ALERT_WATCH_STATE": str(cfg.state_dir), "ALERT_WATCH_PROJECTS": str(cfg.projects_dir),
                 "PYTHONPATH": ":".join(p for p in (str(HERE.parent), env.get("PYTHONPATH", "")) if p)})
+    if rex:
+        env["ALERT_WATCH_REX"] = "1"
+        if rex_write:
+            env.pop("MEETTRACK_DB_READ_ONLY", None)
     return env
 
 
@@ -237,11 +266,21 @@ def build_prompt(cfg: Config, entries: list[dict], recent: list[dict], counts: d
         return (_safe(text[:REPORT_MAX]) + f"\n[report cut at {REPORT_MAX} of {len(text)} characters; "
                 f"the whole report is the \"text\" field of {where}]")
 
+    rex = [e for e in entries if e.get("source") == REX_SOURCE]
     reports = "\n\n".join(
         f"<<<REPORT id={e['id']} source={_safe(str(e.get('source') or '')[:300])} "
         f"captured_at={e.get('captured_at', '')} attempts={e.get('attempts', 0)}>>>\n"
         f"{body(e)}\n<<<END REPORT>>>"
-        for e in entries)
+        for e in entries if e not in rex) or "(none)"
+    def quoted(e: dict) -> str:
+        note = str(e.get("reply_to") or "")
+        return (f"\n<<<NOTE REX REPLIED TO>>>\n{_safe(note)}\n<<<END NOTE>>>" if note
+                else "\n(He wrote a new message; it replies to no note.)")
+    rex_text = "\n\n".join(
+        f"<<<MESSAGE FROM REX id={e['id']} captured_at={e.get('captured_at', '')} "
+        f"attempts={e.get('attempts', 0)} may_write={'yes' if rex_may_write(e, cfg, now) else 'no'}>>>\n"
+        f"{body(e)}\n<<<END MESSAGE>>>{quoted(e)}"
+        for e in rex) or "(none)"
     fills = {
         "POLICY": (HERE / "POLICY.md").read_text(encoding="utf-8"),
         "NOW": _iso(now),
@@ -253,6 +292,7 @@ def build_prompt(cfg: Config, entries: list[dict], recent: list[dict], counts: d
         "MAX_MERGES_DAY": str(cfg.max_merges_day),
         "RECENT": _recent_lines(recent, ledger.actions(cfg.state_dir)),
         "ENTRIES": reports,
+        "REX": rex_text,
     }
     # One pass: text placed by one fill is never read as another placeholder.
     return re.sub(r"\{\{([A-Z_]+)\}\}", lambda m: fills.get(m.group(1), m.group(0)), template)
@@ -641,7 +681,14 @@ def _dispatch(cfg: Config, dry_run: bool, now: Callable[[], float]) -> int:
 
     inbox.clean_tmp(state, t)
     enqueue_due_checks(cfg, st, t)
-    if _cap_reached(cfg, st, t):
+    # Rex's own message runs alone, first, and past the run caps (he asked for it).
+    # After a Rex run, waiting reports get the next turn, so his messages cannot
+    # hold them back for long.
+    rex_turn = inbox.has_source(state, REX_SOURCE, cfg.watch_chats)
+    if rex_turn and st.get("last_turn") == "rex" and inbox.has_other_watched(
+            state, REX_SOURCE, cfg.watch_chats) and not _cap_reached(cfg, st, t):
+        rex_turn = False
+    if not rex_turn and _cap_reached(cfg, st, t):
         _save_state(state, st)
         return 0
 
@@ -668,7 +715,12 @@ def _dispatch(cfg: Config, dry_run: bool, now: Callable[[], float]) -> int:
         if fresh:
             _deliver(cfg, st, item, t)
     run_id = ledger.new_run_id(t)
-    entries, broken = inbox.claim_all(state, run_id, limit=BATCH_MAX, watch_chats=cfg.watch_chats)
+    if rex_turn:
+        entries, broken = inbox.claim_all(state, run_id, limit=1, watch_chats=cfg.watch_chats,
+                                          only_source=REX_SOURCE)
+    else:
+        entries, broken = inbox.claim_all(state, run_id, limit=BATCH_MAX, watch_chats=cfg.watch_chats,
+                                          skip_source=REX_SOURCE)
     for name, reason in broken:
         _log(t, f"{run_id}: broken inbox file {name}: {reason}")
     if broken:
@@ -703,7 +755,10 @@ def _dispatch(cfg: Config, dry_run: bool, now: Callable[[], float]) -> int:
     recent = [r for r in ledger.recent_runs(state, t, 24) if r.get("run_id") != run_id]
     prompt = build_prompt(cfg, looks, recent, counts, t)
     _log(t, f"{run_id}: starting a {cfg.mode} run for {len(looks)} report(s)")
-    run = run_claude(cfg, prompt, run_env(cfg, run_id))
+    rex_looks = [e for e in looks if e.get("source") == REX_SOURCE]
+    st["last_turn"] = "rex" if rex_looks else "reports"
+    run = run_claude(cfg, prompt, run_env(cfg, run_id, rex=bool(rex_looks),
+                                          rex_write=any(rex_may_write(e, cfg, t) for e in rex_looks)))
     data = run["data"]
     ended = now()
     record.update(ended_at=ended, rc=run["rc"], timed_out=run["timed_out"],

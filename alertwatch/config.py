@@ -46,6 +46,8 @@ class Config:
     meettrack_run_dir: Path
     restart_max_attempts: int
     watch_chats: tuple[str, ...]
+    rex_user_id: str = ""
+    reply_max_age_s: int = 21600
 
 
 def load_config(path: Path | None = None, env: Mapping[str, str] | None = None) -> Config:
@@ -83,4 +85,6 @@ def load_config(path: Path | None = None, env: Mapping[str, str] | None = None) 
         meettrack_run_dir=Path(str(raw["meettrack_run_dir"])),
         restart_max_attempts=int(raw["restart_max_attempts"]),
         watch_chats=tuple(str(c) for c in raw.get("watch_chats") or [raw["chat_id"]]),
+        rex_user_id=str(raw.get("rex_user_id") or ""),
+        reply_max_age_s=max(60, int(raw.get("reply_max_age_s", 21600))),
     )

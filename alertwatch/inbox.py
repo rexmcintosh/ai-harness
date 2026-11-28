@@ -124,11 +124,32 @@ def stale_unknown(state: Path, watch_chats, now: float) -> list[Path]:
     return out
 
 
+def _source(path: Path) -> str:
+    try:
+        return str(json.loads(path.read_text(encoding="utf-8")).get("source") or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def has_source(state: Path, source: str, watch_chats) -> bool:
+    """A watched inbox entry from `source` is waiting."""
+    return any(_source(p) == source and _eligibility(p, watch_chats) == "watched"
+               for p in _visible_json(Path(state) / "inbox"))
+
+
+def has_other_watched(state: Path, source: str, watch_chats) -> bool:
+    """A watched inbox entry from any source but `source` is waiting."""
+    return any(_source(p) != source and _eligibility(p, watch_chats) == "watched"
+               for p in _visible_json(Path(state) / "inbox"))
+
+
 def claim_all(state: Path, run_id: str, limit: int | None = None,
-              watch_chats=None) -> tuple[list[dict], list[tuple[str, str]]]:
+              watch_chats=None, only_source: str | None = None,
+              skip_source: str | None = None) -> tuple[list[dict], list[tuple[str, str]]]:
     """Claim inbox entries (the oldest first, at most `limit` valid ones) into
     batch/<run_id>/. Returns (valid entries, [(file name, reason)]); broken files go
-    to failed/<run_id>/ with a .reason file."""
+    to failed/<run_id>/ with a .reason file. `only_source` claims only that source's
+    entries; `skip_source` leaves that source's entries in the inbox."""
     state = Path(state)
     batch = state / "batch" / run_id
     entries: list[dict] = []
@@ -138,6 +159,10 @@ def claim_all(state: Path, run_id: str, limit: int | None = None,
             break
         if watch_chats is not None and _eligibility(src, watch_chats) != "watched":
             continue  # never claimed: another chat's, or its chat cannot be proven yet
+        if only_source is not None and _source(src) != only_source:
+            continue
+        if skip_source is not None and _source(src) == skip_source:
+            continue
         batch.mkdir(parents=True, exist_ok=True)
         dst = batch / src.name
         try:
@@ -283,11 +308,12 @@ def clean_tmp(state: Path, now: float, age_s: int = 3600) -> int:
 
 
 def add_entry(state: Path, text: str, source: str, eid: str | None = None,
-              chat_id: str = INTERNAL_CHAT) -> str:
+              chat_id: str = INTERNAL_CHAT, extra: dict | None = None) -> str:
     now = dt.datetime.now(dt.timezone.utc)
     eid = eid or now.strftime("%Y%m%dT%H%M%S.%fZ") + "-" + secrets.token_hex(4)
     entry = {"version": 1, "id": eid, "captured_at": now.strftime(_TS_FMT), "chat_id": chat_id,
              "text": text, "source": source, "cwd": "", "attempts": 0}
+    entry.update({k: v for k, v in (extra or {}).items() if k not in entry})  # never a core field
     _write_json(Path(state) / "inbox" / f"{eid}.json", entry)
     _fsync_dir(Path(state) / "inbox")  # on disk before the caller records it as enqueued
     return eid

@@ -20,11 +20,14 @@ def _footer(session_id: str | None) -> str:
 
 
 def run_note(record: dict) -> str | None:
-    """None when the run found nothing real: every verdict quiet, no action, nothing for Rex."""
+    """None when the run found nothing real: every verdict quiet, no action, nothing for Rex.
+    A run on Rex's own message always answers him."""
     result = record.get("result") or {}
     verdicts = [e.get("verdict") for e in result.get("entries") or [] if isinstance(e, dict)]
     needs = [str(n) for n in result.get("needs_rex") or []]
-    if (all(v in QUIET_VERDICTS for v in verdicts) and not result.get("actions") and not needs):
+    rex = any(e.get("rule") == "rex-reply" for e in record.get("entries") or [] if isinstance(e, dict))
+    if (not rex and all(v in QUIET_VERDICTS for v in verdicts) and not result.get("actions")
+            and not needs):
         return None
     lines = [str(result.get("note") or "").strip()]
     lines += [f"Needs you: {n}" for n in needs]

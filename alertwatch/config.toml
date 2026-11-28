@@ -5,6 +5,11 @@ chat_id = "7735693897"
 # Only reports tg-send sent to these chats reach a run (all current senders use
 # Rex's chat). A message to any other chat is never put in a prompt or a note.
 watch_chats = ["7735693897"]
+# Rex's Telegram user id. Only his messages to the MeetTrack bot, in a private chat
+# in watch_chats, become runs (alertwatch/telegram_in.py). Empty = no replies read.
+rex_user_id = "7735693897"
+# A message older than this never starts a run (after the VM or the job was down).
+reply_max_age_s = 21600
 # "diagnose": the run reads and explains only. "act": allowed live steps and merges.
 # "act" since 2026-11-27: Rex's go, the dated section in ~/.claude/CLAUDE.md, and his
 # acceptance of both open gates (no read-only database key, no OS sandbox).

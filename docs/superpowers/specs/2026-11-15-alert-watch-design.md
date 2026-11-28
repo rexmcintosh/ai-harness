@@ -62,6 +62,8 @@ and how it checked the result.
 
 - Replying to the watcher from Telegram. There is no inbound listener; the session
   bridge was retired on 2026-10-07. Rex opens the saved run in a terminal instead.
+  **Changed 2026-11-28:** Rex asked to answer from Telegram. `alertwatch/telegram_in.py`
+  now reads his messages to @meettrack_bot (README, "Replies from Telegram").
 - Jobs that call the Telegram API directly (`diem/report.py`,
   `romance-empire/src/social/tiktok_replies.py`). They are left out for now.
 - Code changes in repositories other than `splash_poller` and `ai-harness`.

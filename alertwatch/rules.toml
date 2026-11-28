@@ -5,6 +5,13 @@
 # Messages from sources starting with "alert-watch" (except "alert-watch-check")
 # are dropped before these rules: the watcher never reacts to its own notes.
 
+# Rex's own messages to the MeetTrack bot (alertwatch/telegram_in.py). First, so no
+# later rule can ignore them.
+[[rule]]
+name = "rex-reply"
+action = "look"
+source = "^rex-telegram$"
+
 # MeetTrack expected-but-missing monitor (watchdog/expect_alerts.py render()). One
 # message can hold several notices. Any [CRIT] or [WARN] line (NEW or STILL MISSING)
 # is a look; a message of only [OK] RESOLVED and [--] CLOSED notices is not.
