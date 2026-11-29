@@ -48,6 +48,10 @@ class Config:
     watch_chats: tuple[str, ...]
     rex_user_id: str = ""
     reply_max_age_s: int = 21600
+    ask_remind_first_s: int = 7200
+    ask_remind_every_s: int = 21600
+    ask_max_age_s: int = 172800
+    quiet_hours: tuple[int, int] = (22, 8)
 
 
 def load_config(path: Path | None = None, env: Mapping[str, str] | None = None) -> Config:
@@ -87,4 +91,19 @@ def load_config(path: Path | None = None, env: Mapping[str, str] | None = None) 
         watch_chats=tuple(str(c) for c in raw.get("watch_chats") or [raw["chat_id"]]),
         rex_user_id=str(raw.get("rex_user_id") or ""),
         reply_max_age_s=max(60, int(raw.get("reply_max_age_s", 21600))),
+        ask_remind_first_s=max(600, int(raw.get("ask_remind_first_s", 7200))),
+        ask_remind_every_s=max(1800, int(raw.get("ask_remind_every_s", 21600))),
+        ask_max_age_s=max(3600, int(raw.get("ask_max_age_s", 172800))),
+        quiet_hours=_quiet_hours(raw.get("quiet_hours", [22, 8])),
     )
+
+
+def _quiet_hours(raw) -> tuple[int, int]:
+    """[start, end] Lisbon hours with no reminders; [0, 0] = none."""
+    try:
+        start, end = (int(h) for h in raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"alert-watch: quiet_hours must be two hours [start, end], not {raw!r}") from None
+    if not (0 <= start <= 23 and 0 <= end <= 23):
+        raise ValueError(f"alert-watch: quiet_hours must be two hours 0..23, not {raw!r}")
+    return start, end

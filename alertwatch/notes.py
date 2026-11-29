@@ -11,6 +11,84 @@ import subprocess
 from pathlib import Path
 
 QUIET_VERDICTS = ("not_a_failure", "same_as_run")
+HEAD_LINES = 3
+HEAD_LINE_MAX = 120
+DETAILS_MAX = 3500
+
+
+def headline(note: str) -> list[str]:
+    """The note's first lines only, each cut short: the long story is in `details`."""
+    lines = [l.strip() for l in str(note or "").splitlines() if l.strip()][:HEAD_LINES]
+    if lines and lines[0].lower().startswith("alert-watch:"):
+        lines[0] = lines[0][len("alert-watch:"):].strip()
+    return [l if len(l) <= HEAD_LINE_MAX else l[:HEAD_LINE_MAX - 3].rstrip() + "..." for l in lines if l]
+
+
+ASKS_SHOWN = 6
+
+
+def asks_block(asks: list[dict]) -> list[str]:
+    if not asks:
+        return []
+    first = asks[0]["id"]
+    more = [f"and {len(asks) - ASKS_SHOWN} more: reply list."] if len(asks) > ASKS_SHOWN else []
+    return ["", *[f"{a['id']}  {a['step']}" for a in asks[:ASKS_SHOWN]], *more, "",
+            f"Reply: yes {first}, no {first}, or more {first}."]
+
+
+def run_note(record: dict) -> str | None:
+    """A short note: what happened (at most 3 lines), then each ask with its id.
+    None when the run found nothing new: every verdict quiet, no action, no ask, no
+    ask closed. A run on Rex's own message always answers him."""
+    result = record.get("result") or {}
+    verdicts = [e.get("verdict") for e in result.get("entries") or [] if isinstance(e, dict)]
+    asks = [a for a in record.get("asks") or [] if isinstance(a, dict)]
+    closed = [a for a in record.get("asks_closed") or [] if isinstance(a, dict)]
+    problems = [str(p) for p in record.get("problems") or []]
+    rex = any(e.get("rule") == "rex-reply" for e in record.get("entries") or [] if isinstance(e, dict))
+    if (not rex and all(v in QUIET_VERDICTS for v in verdicts) and not result.get("actions")
+            and not asks and not closed and not problems):
+        return None
+    lines = headline(result.get("note"))
+    lines += [f"Problem: {p[:300]}" for p in problems[:3]]
+    lines += asks_block(asks)
+    kept = [str(i) for i in record.get("asks_kept") or []]
+    if kept:
+        ids = ", ".join(kept)
+        lines += ["", f"{ids} was not done (see above). It is open again: reply yes {kept[0]} or no {kept[0]}."]
+    if closed:
+        lines += ["", "Closed: " + ", ".join(f"{a['id']} ({_why(a)})" for a in closed) + "."]
+    return "\n".join(lines).strip() or None
+
+
+def _why(ask: dict) -> str:
+    return {"done": "done", "replaced": "replaced", "closed": "not needed"}.get(
+        str(ask.get("status")), str(ask.get("status")))
+
+
+def details_text(record: dict, ask: dict | None = None) -> str:
+    """What "more" sends: the ask, the run's whole note and details, and how to open it."""
+    result = record.get("result") or {}
+    parts = []
+    if ask:
+        parts.append(f"{ask['id']}  {ask['step']}")
+    for key in ("note", "details"):
+        text = str(result.get(key) or "").strip()
+        if text:
+            parts.append(text)
+    from .asks import STEP_MAX
+    for item in result.get("needs_rex") or []:
+        raw = (item.get("ask") or "") if isinstance(item, dict) else item
+        if len(" ".join(str(raw or "").split())) > STEP_MAX:
+            parts.append(f"Too long to be an ask (send it as your own words if you want it): {raw}")
+    if record.get("reason") and record.get("status") != "ok":
+        parts.append(f"The run ended: {record['reason']}.")
+    footer = _footer(record.get("session_id"))
+    text = "\n\n".join(parts)
+    room = DETAILS_MAX - len(footer) - 40
+    if len(text) > room:
+        text = text[:room].rstrip() + "\n[cut; open the run for the rest]"
+    return f"{text}\n\n{footer}"
 
 
 def _footer(session_id: str | None) -> str:
@@ -19,28 +97,14 @@ def _footer(session_id: str | None) -> str:
     return f"Open the run: claude --resume {session_id}  (in ~/projects)"
 
 
-def run_note(record: dict) -> str | None:
-    """None when the run found nothing real: every verdict quiet, no action, nothing for Rex.
-    A run on Rex's own message always answers him."""
-    result = record.get("result") or {}
-    verdicts = [e.get("verdict") for e in result.get("entries") or [] if isinstance(e, dict)]
-    needs = [str(n) for n in result.get("needs_rex") or []]
-    rex = any(e.get("rule") == "rex-reply" for e in record.get("entries") or [] if isinstance(e, dict))
-    if (not rex and all(v in QUIET_VERDICTS for v in verdicts) and not result.get("actions")
-            and not needs):
-        return None
-    lines = [str(result.get("note") or "").strip()]
-    lines += [f"Needs you: {n}" for n in needs]
-    lines.append(_footer(record.get("session_id")))
-    return "\n".join(l for l in lines if l)
-
-
-def failure_note(record: dict, failed_ids: list[str]) -> str:
-    lines = [f"alert-watch: run {record.get('run_id')} failed: {record.get('reason') or 'no reason'}."]
+def failure_note(record: dict, failed_ids: list[str], asks_reopened: list[str] | None = None) -> str:
+    lines = [f"An alert-watch run failed: {record.get('reason') or 'no reason'}."]
     if failed_ids:
-        lines.append(f"These reports will not be tried again: {', '.join(failed_ids)}.")
-    lines.append("Nothing was retried that may have acted already.")
-    lines.append(_footer(record.get("session_id")))
+        lines.append(f"{len(failed_ids)} report(s) will not be tried again. Nothing that may have acted was retried.")
+    if asks_reopened:
+        ids = ", ".join(asks_reopened)
+        lines.append(f"{ids} did not finish. It may have done part of the step: check before you ask again.")
+    lines.append(f"Reply more for details (run {record.get('run_id')}).")
     return "\n".join(lines)
 
 
@@ -73,10 +137,9 @@ def limit_note(until_epoch: float, *, part_way: bool = False) -> str:
 
 
 def login_note(retry_s: int) -> str:
-    return ("alert-watch: the Claude login on the VM has expired, so no run can start. "
-            "Reports wait in the inbox and run once the login works. "
-            "Fix: on the VM run `claude`, then /login. "
-            f"It tries again every {max(1, retry_s // 60)} minutes.")
+    return ("Needs you: the Claude login on the VM has expired, so alert-watch cannot run.\n"
+            "Fix: on the VM run `claude`, then /login.\n"
+            f"Alerts wait and run once the login works (it tries every {max(1, retry_s // 60)} minutes).")
 
 
 def pause_note(reason: str, state_dir) -> str:

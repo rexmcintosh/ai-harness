@@ -37,7 +37,7 @@ import tomllib
 from .expectations import (Snapshot, _thin, evaluate, hm_day, in_racing_window, iso_epoch,
                            is_splash, make_config, meet_zone, meets_id, valid_sid,
                            writer_lines, _zone)
-from .expect_alerts import POLICY_DEFAULTS, plan, render
+from .expect_alerts import POLICY_DEFAULTS, plan, render, render_short
 from .expect_investigate import Probes, investigate, write_investigation
 
 BASE = Path(os.environ.get("WATCHDOG_BASE", "/home/dev/projects/ai-harness"))
@@ -374,10 +374,15 @@ def real_probes(urls=None) -> Probes:
 # sending
 # ---------------------------------------------------------------------------
 
-def tg_send(text: str, timeout: float = 60) -> str:
-    """Direct Telegram through bin/tg-send. 'accepted' | 'failed' | 'uncertain'."""
+def tg_send(text: str, timeout: float = 60, capture: str | None = None) -> str:
+    """Direct Telegram through bin/tg-send. 'accepted' | 'failed' | 'uncertain'.
+    `capture`: the text alert-watch keeps instead of `text` (the full alert, when
+    Rex gets the short one)."""
     sender = os.environ.get("WATCHDOG_TG_SEND", str(BASE / "bin" / "tg-send"))
     env = {**os.environ, "TG_SEND_RECEIPT_OUTPUT": "1"}
+    env.pop("ALERT_CAPTURE_TEXT", None)
+    if capture:
+        env["ALERT_CAPTURE_TEXT"] = capture
     try:
         r = subprocess.run([sender, CHAT_ID, "-"], input=text, text=True, capture_output=True,
                            timeout=timeout, env=env)
@@ -425,17 +430,18 @@ def run_once(now: float, cfg: dict, run_cfg: dict, state: dict, snap: Snapshot, 
         else:
             n.investigation["sections"] = inv["sections"]
     text = render(notices, now) if notices else ""
+    short = render_short(notices, now) if notices else ""
     delivery = "none"
     new_state = {"memory": mem, "alerts": alerts, "last_run": now}
     if notices and not dry_run:
-        delivery = sender(text)
+        delivery = sender(short, text)
         if delivery == "failed":
             # Definitely not delivered: keep the old alert state so the next
             # run sends the same news again. Evaluator memory still advances.
             new_state["alerts"] = state.get("alerts") or {}
     new_state["last_delivery"] = {"at": now, "status": delivery, "notices": len(notices)} \
         if notices else (state.get("last_delivery") or {})
-    return {"expectations": exps, "notices": notices, "text": text, "state": new_state,
+    return {"expectations": exps, "notices": notices, "text": text, "short": short, "state": new_state,
             "delivery": delivery, "investigations": written, "racing": racing}
 
 
@@ -574,7 +580,8 @@ def main(argv=None) -> int:
         urls = {str(r.get("sr_meet_id")): r.get("meet_url")
                 for r in (snap.registry or []) if r.get("meet_url")}
         result = run_once(now, cfg, run_cfg, state, snap, probes=real_probes(urls),
-                          sender=lambda t: tg_send(t, run_cfg.get("send_timeout_s", 60)),
+                          sender=lambda t, full=None: tg_send(t, run_cfg.get("send_timeout_s", 60),
+                                                              capture=full),
                           inv_dir=log_dir / "investigations", dry_run=dry_run)
         if dry_run:
             print(format_dry_run(result, now))

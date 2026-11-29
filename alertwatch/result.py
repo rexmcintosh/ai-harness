@@ -4,8 +4,9 @@ from __future__ import annotations
 import json
 import re
 
-LIST_KEYS = ("entries", "actions", "merges", "pending_checks", "needs_rex")
+LIST_KEYS = ("entries", "actions", "merges", "pending_checks", "needs_rex", "closes")
 NOTE_MAX = 1500
+DETAILS_MAX = 4000
 _BLOCK_RE = re.compile(r"^```json[ \t]*\n(.*?)\n```[ \t]*$", re.MULTILINE | re.DOTALL)
 _RESET_RE = re.compile(r"limit reached\|(\d{9,11})")
 # Claude's own limit messages ("Claude AI usage limit reached|<epoch>", "You've hit
@@ -36,6 +37,8 @@ def parse_result(text: str) -> dict | None:
         if not isinstance(obj[key], list):
             return None
     obj["note"] = note[:NOTE_MAX]
+    details = obj.get("details")
+    obj["details"] = details[:DETAILS_MAX] if isinstance(details, str) else ""
     return obj
 
 

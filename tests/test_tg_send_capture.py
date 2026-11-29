@@ -197,3 +197,11 @@ def test_the_real_config_watches_the_chat_the_senders_use():
     import tomllib
     raw = tomllib.loads((SCRIPT.parent.parent / "alertwatch" / "config.toml").read_text())
     assert raw["watch_chats"] == ["7735693897"]
+
+
+def test_capture_text_can_differ_from_the_sent_text(tmp_path):
+    # watchdog/expect_run.py sends Rex one short line and keeps the full alert
+    env, _ = _env(tmp_path, ACCEPTED, ALERT_CAPTURE_TEXT="[CRIT] NEW full alert\n  We see: x.")
+    result = _send(env, "Problem: short")
+    assert result.returncode == 0
+    assert [e["text"] for e in _entries(tmp_path / "inbox")] == ["[CRIT] NEW full alert\n  We see: x."]

@@ -84,6 +84,32 @@ approves that step, a database write included (only such a message, in act mode 
 under 6 hours old, runs without `MEETTRACK_DB_READ_ONLY`). Never: messages to anyone, keys or tokens, denied paths; the merge cap holds.
 The run always answers with a note. State: `telegram-in.json` (the update offset).
 
+### Short notes, asks and reminders (2026-11-29)
+
+A note is at most 3 short lines (`note`); the whole story is the run's `details`.
+Each step a run needs from Rex is an ask (`needs_rex` item `{"ask", "about"}`): the
+dispatcher gives it the next id and the note shows `A7  <step>`. State:
+`asks.json` under `asks.lock` (`alertwatch/asks.py`). Rex's short replies are
+answered by `telegram_in.py` itself, with no run:
+
+| Reply | What happens |
+|---|---|
+| `yes A7` (or `yes` in reply to a note with one ask; to a note with no ask, a plain `yes` goes to a run) | The stored step goes to the inbox as his `do it: <step>`, with `ask_id`; the ask is `approved`. After that run: `done` (verdict `fixed` or `live_step`), `open` again if the run ended without doing it, or `uncertain` if it failed (it may have done part of the step, so it is not offered again). A yes still waiting after 48 h (alert-watch was down) is taken back and the ask is open again. |
+| `no A7` | The ask is closed (`declined`). |
+| `more A7`, or `more` in reply to a note | The ask, the run's note and `details`, and its `claude --resume` line. |
+| `list` | What waits on him. |
+| `help` | How to answer. |
+
+Any other text is an instruction for a run, as before. A run sees the open asks in
+its prompt and closes the ones it finished or replaced (`closes`). Each open ask is
+reminded on its own clock, and only once the message was sent: first after `ask_remind_first_s` (2 h), then every
+`ask_remind_every_s` (6 h), never in `quiet_hours` (22:00 to 08:00 Lisbon). An ask
+with no answer closes after `ask_max_age_s` (48 h).
+
+The meet monitor sends Rex one line per alert (`watchdog/expect_alerts.py`
+`render_short`); `tg-send` keeps the full alert for alert-watch through
+`ALERT_CAPTURE_TEXT`.
+
 ```
 * * * * *  cd /home/dev/projects/ai-harness && /usr/bin/flock -n /home/dev/.local/state/alert-watch/telegram-in.lock /usr/bin/python3 -m alertwatch.telegram_in >> /home/dev/.local/state/alert-watch/telegram-in.log 2>&1
 ```

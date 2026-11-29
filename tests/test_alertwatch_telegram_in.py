@@ -65,7 +65,7 @@ def test_rex_reply_lands_in_the_inbox_with_the_note_and_is_acked(cfg):
     assert e["id"] == "tg-7" and e["source"] == "rex-telegram" and e["chat_id"] == str(REX)
     assert e["text"] == "do it: merge it"
     assert e["reply_to"].startswith("alert-watch: Mealhada relay")
-    assert sent == ["alert-watch: got your message. A run starts on it soon, usually within 2 minutes."]
+    assert sent == ["Got it. Working on it."]
     assert abs(e["tg_date"] - time.time()) < 120
     assert json.loads((cfg.state_dir / ti.STATE_FILE).read_text())["offset"] == 8
     sent = run(cfg, bot)                                # the same update again: no copy
@@ -112,7 +112,7 @@ def test_ack_says_what_the_message_waits_for(cfg):
     assert "paused" in ti.ack_text(cfg, time.time())
     (cfg.state_dir / "PAUSED").unlink()
     (cfg.state_dir / "batch" / "r1").mkdir(parents=True)   # a leftover batch is no proof
-    assert "usually within 2 minutes" in ti.ack_text(cfg, time.time())
+    assert ti.ack_text(cfg, time.time()) == "Got it. Working on it."
     import fcntl
     with open(cfg.state_dir / "cron.lock", "w") as fh:     # the dispatcher holds its lock
         fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -138,4 +138,252 @@ def test_a_failed_ack_does_not_crash_the_pass(cfg, capsys):
     def boom(c, t):
         raise OSError("no tg-send")
     ti.poll(cfg, get=Bot([msg(4)]), send=boom)
-    assert len(inbox_entries(cfg)) == 1 and "ack was not sent" in capsys.readouterr().out
+    assert len(inbox_entries(cfg)) == 1 and "reply was not sent" in capsys.readouterr().out
+
+
+
+# --- asks: yes / no / more / list, and the reminder ---------------------------
+
+from alertwatch import asks, ledger, notes  # noqa: E402
+
+
+def started(cfg, bot_updates):
+    """The first pass (skips what waits), then a pass that reads bot_updates."""
+    run(cfg, Bot([msg(1, "old")]))
+    return Bot(bot_updates)
+
+
+def add_ask(cfg, step="Set events 1-5 of meet 11850 back to MIXED.", run_id="r1", now=None):
+    return asks.add(cfg.state_dir, [{"ask": step, "about": "Coruche"}], run_id, now or time.time())[0]
+
+
+@pytest.mark.parametrize("text,want", [
+    ("yes A7", ("yes", ["A7"])), ("yes A7?", ("yes", ["A7"])), ("?", ("help", [])), ("Yes a7 and A8", ("yes", ["A7", "A8"])), ("no A7.", ("no", ["A7"])),
+    ("more A7", ("more", ["A7"])), ("more", ("more", [])), ("yes", ("yes", [])), ("List", ("list", [])),
+    ("help", ("help", [])), ("yes A7 but check the logs first", None), ("no, leave it", None),
+    ("do it: restart 11002", None), ("what is running now?", None)])
+def test_commands(text, want):
+    assert ti.command(text) == want
+
+
+def test_yes_puts_the_exact_step_in_the_inbox_as_rex_do_it(cfg):
+    a = add_ask(cfg)
+    sent = run(cfg, started(cfg, [msg(2, f"yes {a['id'].lower()}")]))
+    (e,) = inbox_entries(cfg)
+    assert e["text"] == "do it: Set events 1-5 of meet 11850 back to MIXED."
+    assert e["source"] == ti.SOURCE and e["ask_id"] == a["id"] and e["tg_date"]
+    assert asks.get(cfg.state_dir, a["id"])["status"] == "approved"
+    assert sent == [f"Got it. {a['id']} starts soon."]
+    from alertwatch.dispatch import rex_may_write
+    assert rex_may_write(e)
+
+
+def test_yes_to_an_ask_that_is_not_open_starts_nothing(cfg):
+    a = add_ask(cfg)
+    asks.decline(cfg.state_dir, a["id"], time.time())
+    sent = run(cfg, started(cfg, [msg(2, f"yes {a['id']}"), msg(3, "yes A99")]))
+    assert inbox_entries(cfg) == []
+    assert sent == [f"{a['id']} is not open (you said no).", "A99 is not an ask I know."]
+
+
+def test_the_same_yes_read_twice_makes_one_entry(cfg):
+    a = add_ask(cfg)
+    bot = started(cfg, [msg(2, f"yes {a['id']}")])
+    run(cfg, bot)
+    st = json.loads((cfg.state_dir / ti.STATE_FILE).read_text())
+    st["offset"] = 2                              # as if the pass died before saving
+    (cfg.state_dir / ti.STATE_FILE).write_text(json.dumps(st))
+    run(cfg, bot)
+    assert len(inbox_entries(cfg)) == 1
+
+
+def test_no_closes_and_bare_yes_uses_the_one_ask_in_the_note(cfg):
+    a, b = add_ask(cfg), add_ask(cfg, "Merge the 9 Coruche stub swimmers.")
+    note = f"x\n\n{a['id']}  step\n\nReply: yes {a['id']}"
+    sent = run(cfg, started(cfg, [msg(2, f"no {b['id']}"), msg(3, "yes", reply=note)]))
+    assert sent[0] == f"OK. {b['id']} is closed." and sent[1] == f"Got it. {a['id']} starts soon."
+    assert asks.get(cfg.state_dir, b["id"])["status"] == "declined"
+
+
+def test_bare_yes_with_two_asks_in_the_note_asks_which(cfg):
+    a, b = add_ask(cfg), add_ask(cfg, "other")
+    sent = run(cfg, started(cfg, [msg(2, "yes", reply=f"{a['id']} x\n{b['id']} y")]))
+    assert sent == ["Which one? Send yes A7 (the ask's id). Send list to see them."]
+    assert inbox_entries(cfg) == []
+
+
+def test_more_sends_the_details_of_an_ask_and_of_a_note(cfg):
+    rec = {"run_id": "r1", "started_at": time.time(), "status": "ok", "session_id": "s1",
+           "result": {"note": "short", "details": "Saw: the whole story."}, "note_text": "short\n\nA1  x"}
+    (cfg.state_dir / "runs").mkdir(parents=True, exist_ok=True)
+    ledger.write_run(cfg.state_dir, rec)
+    a = add_ask(cfg, run_id="r1")
+    sent = run(cfg, started(cfg, [msg(2, f"more {a['id']}"), msg(3, "more", reply="short\n\nA1 x")]))
+    assert sent[0].startswith(f"{a['id']}  Set events") and "Saw: the whole story." in sent[0]
+    assert "claude --resume s1" in sent[1] and "Saw: the whole story." in sent[1]
+    assert inbox_entries(cfg) == []
+
+
+def test_list_shows_what_waits(cfg):
+    a = add_ask(cfg)
+    assert run(cfg, started(cfg, [msg(2, "list")])) == [
+        f"Waiting on you:\n{a['id']}  Set events 1-5 of meet 11850 back to MIXED.\n\n"
+        f"Reply: yes {a['id']}, no {a['id']}, or more {a['id']}."]
+
+
+def rem(cfg, t, status="accepted"):
+    return asks.reminder(cfg, t, lambda text: status)
+
+
+def _lisbon(h):
+    import datetime as dt
+    return dt.datetime(2026, 11, 30, h, 0, tzinfo=asks.TZ).timestamp()
+
+
+def test_reminder_timing_quiet_hours_and_expiry(cfg):
+    t0 = _lisbon(9)
+    a = add_ask(cfg, now=t0)
+    assert rem(cfg, t0 + 3600) is None                    # not yet 2 h
+    text = rem(cfg, t0 + 7200)
+    assert text.startswith("Waiting on you:\n" + a["id"])
+    assert rem(cfg, t0 + 7200 + 3600) is None             # next one 6 h later
+    assert rem(cfg, _lisbon(23)) is None                  # quiet hours, though due
+    assert rem(cfg, _lisbon(9) + 86400).startswith("Waiting on you:")
+    closed = rem(cfg, t0 + cfg.ask_max_age_s + 3600 * 3)
+    assert closed.endswith(f"Closed with no answer: {a['id']}.")
+    assert asks.get(cfg.state_dir, a["id"])["status"] == "expired"
+
+
+def test_the_same_open_step_is_not_asked_again(cfg):
+    add_ask(cfg)
+    step = "Set events 1-5 of meet 11850 back to MIXED."
+    assert asks.add(cfg.state_dir, [{"ask": step, "about": "Coruche"}], "r2", time.time()) == []
+    assert len(asks.open_asks(cfg.state_dir)) == 1
+
+
+def test_old_plain_needs_lines_lose_their_send_do_it_wrapper():
+    assert asks.normalize("Urgent: the labels are wrong. Send: do it: set events 1-5 to MIXED") == (
+        "set events 1-5 to MIXED", "")
+
+
+def test_an_approved_ask_whose_run_vanished_is_uncertain_not_unanswered(cfg):
+    t0 = _lisbon(9)
+    a = add_ask(cfg, now=t0)
+    asks.approve(cfg.state_dir, a["id"], t0, "tg-1-A1")
+    assert rem(cfg, t0 + 7200) is None                    # approved: no reminder
+    text = rem(cfg, t0 + cfg.ask_max_age_s + 3600 * 3)
+    assert "no answer" not in text and text.startswith(f"{a['id']} did not finish")
+    assert asks.get(cfg.state_dir, a["id"])["status"] == "uncertain"
+    asks.finish(cfg.state_dir, [a["id"]], True, "late-run", t0)   # a late result still counts
+    assert asks.get(cfg.state_dir, a["id"])["status"] == "done"
+
+
+def test_a_yes_that_never_started_is_taken_back_and_opened_again(cfg):
+    t0 = time.time()
+    a = add_ask(cfg, now=t0)
+    run(cfg, started(cfg, [msg(2, f"yes {a['id']}")]))
+    assert len(inbox_entries(cfg)) == 1                    # waiting: alert-watch is down
+    later = t0 + cfg.ask_max_age_s + 3600
+    if asks.quiet(cfg, later):
+        later += 12 * 3600
+    text = rem(cfg, later)
+    assert inbox_entries(cfg) == []
+    assert asks.get(cfg.state_dir, a["id"])["status"] == "open"
+    assert f"{a['id']} never started because alert-watch was down" in text
+
+
+def test_a_reminder_that_was_not_sent_is_tried_again(cfg):
+    t0 = _lisbon(9)
+    a = add_ask(cfg, now=t0)
+    assert rem(cfg, t0 + 7200, "failed") is None
+    assert rem(cfg, t0 + 7260).startswith("Waiting on you:\n" + a["id"])
+
+
+def test_each_ask_is_reminded_on_its_own_clock(cfg):
+    t0 = _lisbon(9)
+    a = add_ask(cfg, now=t0)
+    b = add_ask(cfg, "Merge the 9 Coruche stub swimmers.", now=t0 + 3600)
+    first = rem(cfg, t0 + 7200)
+    assert a["id"] in first and b["id"] not in first
+    second = rem(cfg, t0 + 3600 + 7200)
+    assert b["id"] in second and a["id"] not in second
+
+
+def test_more_on_a_note_two_runs_sent_does_not_guess(cfg):
+    (cfg.state_dir / "runs").mkdir(parents=True, exist_ok=True)
+    for rid in ("r1", "r2"):
+        ledger.write_run(cfg.state_dir, {"run_id": rid, "started_at": time.time(), "status": "ok",
+                                         "result": {"note": "same"}, "note_text": "same"})
+    sent = run(cfg, started(cfg, [msg(2, "more", reply="same")]))
+    assert sent == ["More than one run sent that same note, so I cannot tell which. Send more A7 (an ask's id)."]
+
+
+def test_a_crash_between_the_yes_and_its_entry_is_finished_on_replay(cfg, monkeypatch):
+    a = add_ask(cfg)
+    bot = started(cfg, [msg(2, f"yes {a['id']}")])
+    real = inbox.add_entry
+
+    def crash(*args, **kw):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(inbox, "add_entry", crash)
+    with pytest.raises(KeyboardInterrupt):
+        run(cfg, bot)
+    assert asks.get(cfg.state_dir, a["id"])["status"] == "approved" and inbox_entries(cfg) == []
+    monkeypatch.setattr(inbox, "add_entry", real)
+    sent = run(cfg, bot)                                   # the offset was not saved: read again
+    (e,) = inbox_entries(cfg)
+    assert e["ask_id"] == a["id"] and sent == [f"Got it. {a['id']} starts soon."]
+
+
+def test_a_yes_from_another_message_does_not_reuse_an_approved_ask(cfg):
+    a = add_ask(cfg)
+    run(cfg, started(cfg, [msg(2, f"yes {a['id']}")]))
+    sent = run(cfg, Bot([msg(3, f"yes {a['id']}")]))
+    assert len(inbox_entries(cfg)) == 1
+    assert sent == [f"{a['id']} is not open (you said yes; a run is on it)."]
+
+
+def test_an_ask_expires_at_night_and_is_told_in_the_morning(cfg):
+    t0 = _lisbon(21) - cfg.ask_max_age_s
+    a = add_ask(cfg, now=t0)
+    with asks.locked(cfg.state_dir) as data:                     # already reminded
+        asks.find(data, a["id"]).update(reminders=3, last_reminded_at=_lisbon(21))
+    assert rem(cfg, _lisbon(23)) is None
+    assert asks.get(cfg.state_dir, a["id"])["status"] == "expired"
+    assert rem(cfg, _lisbon(9) + 86400) == f"Closed with no answer: {a['id']}."
+    assert rem(cfg, _lisbon(10) + 86400) is None
+
+
+def test_long_details_keep_the_resume_line():
+    rec = {"session_id": "s1", "result": {"note": "n", "details": "x" * 9000}}
+    text = notes.details_text(rec)
+    assert len(text) <= notes.DETAILS_MAX and text.endswith("claude --resume s1  (in ~/projects)")
+
+
+
+def test_a_step_too_long_is_refused_not_cut():
+    assert asks.normalize("x" * (asks.STEP_MAX + 1)) is None
+    assert asks.too_long(["x" * (asks.STEP_MAX + 1), "fine"]) == 1
+
+
+def test_a_reminder_marks_only_the_asks_it_shows(cfg):
+    t0 = _lisbon(9)
+    made = [add_ask(cfg, f"step {i}", now=t0) for i in range(asks.LIST_MAX + 2)]
+    first = rem(cfg, t0 + 7200)
+    assert made[-1]["id"] not in first
+    second = rem(cfg, t0 + 7260)
+    assert made[-1]["id"] in second and made[0]["id"] not in second
+
+
+def test_a_crashed_run_gives_back_the_asks_it_closed(cfg):
+    a = add_ask(cfg)
+    asks.close(cfg.state_dir, [{"id": a["id"], "why": "replaced"}], "dead", time.time())
+    asks.drop_run(cfg.state_dir, "dead", time.time())
+    assert asks.get(cfg.state_dir, a["id"])["status"] == "open"
+
+
+def test_a_bare_yes_to_a_note_with_no_ask_goes_to_a_run(cfg):
+    sent = run(cfg, started(cfg, [msg(2, "yes", reply="Should I restart 11002 now?")]))
+    (e,) = inbox_entries(cfg)
+    assert e["text"] == "yes" and e["reply_to"] == "Should I restart 11002 now?"
+    assert sent == ["Got it. Working on it."]

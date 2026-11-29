@@ -21,13 +21,37 @@ def test_no_note_for_nothing_real():
     assert notes.run_note(record(quiet())) is None
 
 
-def test_note_has_needs_you_and_resume_footer():
-    result = quiet() | {"note": "alert-watch: Leiria results late\nSaw: x.",
-                        "needs_rex": ["do it: write the 3 club rows"]}
-    text = notes.run_note(record(result))
-    assert text.startswith("alert-watch: Leiria results late")
-    assert "Needs you: do it: write the 3 club rows" in text
-    assert text.rstrip().endswith("Open the run: claude --resume sess-1  (in ~/projects)")
+def test_note_is_a_short_headline_then_the_asks_with_ids():
+    result = quiet() | {"note": "alert-watch: Coruche labels fixed\nStill waiting on events 13-16.\n"
+                                "Saw: a long story.\nDid: more of it.",
+                        "needs_rex": [{"ask": "Set events 1-5 of meet 11850 back to MIXED.", "about": "Coruche"}]}
+    rec = record(result) | {"asks": [{"id": "A7", "step": "Set events 1-5 of meet 11850 back to MIXED."},
+                                     {"id": "A8", "step": "Merge the 9 Coruche stub swimmers."}]}
+    assert notes.run_note(rec) == (
+        "Coruche labels fixed\nStill waiting on events 13-16.\nSaw: a long story.\n\n"
+        "A7  Set events 1-5 of meet 11850 back to MIXED.\n"
+        "A8  Merge the 9 Coruche stub swimmers.\n\n"
+        "Reply: yes A7, no A7, or more A7.")
+
+
+def test_note_lines_are_capped():
+    result = quiet() | {"note": "\n".join(["x" * 500] * 6)}
+    rec = record(result) | {"asks": [{"id": "A1", "step": "s"}]}
+    head = notes.run_note(rec).split("\n\n")[0].splitlines()
+    assert len(head) == 3 and all(len(l) <= notes.HEAD_LINE_MAX for l in head)
+
+
+def test_closed_asks_are_named_and_make_a_note():
+    rec = record(quiet() | {"note": "Coruche event 4 came in"}) | {
+        "asks_closed": [{"id": "A5", "status": "done"}, {"id": "A6", "status": "replaced"}]}
+    assert notes.run_note(rec).endswith("Closed: A5 (done), A6 (replaced).")
+
+
+def test_details_hold_the_story_and_the_resume_line():
+    result = quiet() | {"note": "short", "details": "Saw: x. Did: y. Checked: z."}
+    text = notes.details_text(record(result), {"id": "A7", "step": "do the thing"})
+    assert text.startswith("A7  do the thing") and "Saw: x." in text
+    assert text.endswith("claude --resume sess-1  (in ~/projects)")
 
 
 def test_action_makes_a_note():
@@ -35,10 +59,13 @@ def test_action_makes_a_note():
     assert notes.run_note(record(result)) is not None
 
 
-def test_failure_note_names_failed_entries_and_run():
+def test_failure_note_is_short_and_says_how_to_get_more():
     text = notes.failure_note({"run_id": "r1", "reason": "timed out after 3600 s",
-                               "session_id": "s9"}, ["a", "b"])
-    assert "r1" in text and "timed out" in text and "a, b" in text and "claude --resume s9" in text
+                               "session_id": "s9"}, ["a", "b"], ["A7"])
+    assert text == ("An alert-watch run failed: timed out after 3600 s.\n"
+                    "2 report(s) will not be tried again. Nothing that may have acted was retried.\n"
+                    "A7 did not finish. It may have done part of the step: check before you ask again.\n"
+                    "Reply more for details (run r1).")
 
 
 def test_pause_note_exact_copy():
@@ -54,7 +81,7 @@ def test_notes_name_the_configured_state_folder():
 
 def test_notes_have_no_em_dash():
     texts = [
-        notes.run_note(record(quiet() | {"needs_rex": ["x"]})),
+        notes.run_note(record(quiet()) | {"asks": [{"id": "A1", "step": "x"}]}),
         notes.failure_note({"run_id": "r", "reason": "x", "session_id": ""}, []),
         notes.cap_note("runs_hour", 6, 6),
         notes.limit_note(1794738000.0),
@@ -134,3 +161,10 @@ def test_a_missing_bot_file_leaves_the_bot_choice_as_before(tmp_path, monkeypatc
                            "ALERT_WATCH_TG_ENV": str(tmp_path / "missing.env")})
     assert notes.send(cfg, "x") == "accepted"
     assert log.read_text().split() == ["/inherited.env", "inherited"]
+
+
+
+def test_a_note_shows_at_most_six_asks():
+    rec = record(quiet() | {"note": "n"}) | {"asks": [{"id": f"A{i}", "step": "s"} for i in range(1, 10)]}
+    text = notes.run_note(rec)
+    assert "A6  s" in text and "A7  s" not in text and "and 3 more: reply list." in text

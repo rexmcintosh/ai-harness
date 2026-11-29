@@ -10,6 +10,13 @@ watch_chats = ["7735693897"]
 rex_user_id = "7735693897"
 # A message older than this never starts a run (after the VM or the job was down).
 reply_max_age_s = 21600
+# Asks (the A7 lines in a note, alertwatch/asks.py). The first reminder comes this
+# long after the ask, then one every ask_remind_every_s, never in the quiet hours
+# (Lisbon time, start and end hour). An ask with no answer closes after ask_max_age_s.
+ask_remind_first_s = 7200
+ask_remind_every_s = 21600
+ask_max_age_s = 172800
+quiet_hours = [22, 8]
 # "diagnose": the run reads and explains only. "act": allowed live steps and merges.
 # "act" since 2026-11-27: Rex's go, the dated section in ~/.claude/CLAUDE.md, and his
 # acceptance of both open gates (no read-only database key, no OS sandbox).

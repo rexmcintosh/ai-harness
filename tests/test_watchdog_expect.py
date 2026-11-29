@@ -537,10 +537,11 @@ def test_db_investigation_reads_the_supervisor_log():
 
 class Sender:
     def __init__(self, status="accepted"):
-        self.status, self.sent = status, []
+        self.status, self.sent, self.full = status, [], []
 
-    def __call__(self, text):
+    def __call__(self, text, full=None):
         self.sent.append(text)
+        self.full.append(full)
         return self.status
 
 
@@ -555,7 +556,9 @@ def test_run_once_sends_one_direct_message_with_the_investigation_link(tmp_path)
     assert res["delivery"] == "accepted" and len(sender.sent) == 1
     files = list((tmp_path / "investigations").glob("*.md"))
     assert len(files) == 1 and "results-11113-2026-10-10" in files[0].name
-    assert str(files[0]) in sender.sent[0] and "Checked:" in sender.sent[0]
+    # Rex gets one short line; alert-watch keeps the full alert with the link
+    assert sender.sent[0].startswith("Problem: ") and "\n" not in sender.sent[0]
+    assert str(files[0]) in sender.full[0] and "Checked:" in sender.full[0]
     body = files[0].read_text()
     assert "# Investigation: results:11113:2026-10-10" in body and "Poller log" in body
     assert "results:11113:2026-10-10" in res["state"]["alerts"]["open"]
@@ -758,7 +761,7 @@ def test_wrapper_without_a_key_counts_db_failures_and_pages_on_the_second(tmp_pa
     assert not (tmp_path / "sent.txt").exists()
     _wrap(env)
     sent = (tmp_path / "sent.txt").read_text()
-    assert "database not answering" in sent and "SUPABASE_SERVICE_ROLE_KEY not set" in sent
+    assert "database not answering" in sent.lower()
 
 
 def test_wrapper_retries_a_failed_crash_page_on_the_next_run(tmp_path):
@@ -2311,3 +2314,19 @@ def test_start_list_rows_are_read_in_chunks_and_the_first_failure_stops_the_read
     assert len(q) == 2 and q[1].endswith("in.(sr-12020,sr-12021,sr-12022,sr-12023,sr-12024)")
     assert sorted(s.startlist_unread) == [str(12020 + i) for i in range(5)]
     assert s.startlist_heats == {"12004": 15}          # the counts add up
+
+
+def test_short_alert_is_one_plain_line_per_notice():
+    from watchdog.expect_alerts import Notice, render_short
+    t = 1791650700.0
+    ns = [Notice("new", "results:11850:x", "Coruche (sr-11850)", "e", "ev", "crit", first_missed=t),
+          Notice("reminder", "schedule:11850:x", "Coruche (sr-11850)", "e", "ev", "warn",
+                 first_missed=t - 3900, sends=2),
+          Notice("resolved", "schedule:11850:x", "Coruche (sr-11850)", "e", "ev", "warn",
+                 first_missed=t - 8040),
+          Notice("new", "db", None, "e", "ev", "crit")]
+    assert render_short(ns, t).splitlines() == [
+        "Problem: Coruche (sr-11850), results missing.",
+        "Still open (1h05): Coruche (sr-11850), events behind the schedule.",
+        "Fixed after 2h14: Coruche (sr-11850), events behind the schedule.",
+        "Problem: Database not answering."]

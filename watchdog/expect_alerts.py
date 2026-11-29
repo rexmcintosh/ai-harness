@@ -226,3 +226,24 @@ def render(notices: list[Notice], now: float) -> str:
             if n.investigation.get("path"):
                 lines.append(f"  Details: {n.investigation['path']}")
     return "\n".join(lines)
+
+
+def render_short(notices: list[Notice], now: float) -> str:
+    """What Rex reads on his phone: one line per notice, no evidence. The full
+    render() text still reaches alert-watch (tg-send captures it), so a run sees
+    every detail."""
+    lines = []
+    for n in notices:
+        what = _TITLE.get(n.id, _TITLE.get(_kind_of(n.id), _kind_of(n.id)))
+        about = f"{n.meet}, {what}" if n.meet else what
+        about = about[:1].upper() + about[1:]
+        if n.kind == "new":
+            lines.append(f"{'Problem' if n.severity == 'crit' else 'Warning'}: {about}.")
+        elif n.kind == "reminder":
+            lines.append(f"Still open ({_ago(now, n.first_missed)}): {about}.")
+        elif n.kind == "resolved":
+            lines.append(f"Fixed after {_ago(now, n.first_missed)}: {about}.")
+        else:
+            why = f" {n.reason[:1].upper() + n.reason[1:]}." if n.reason else ""
+            lines.append(f"Closed: {about}.{why}")
+    return "\n".join(lines)

@@ -16,6 +16,10 @@ Mode: {{MODE}}
 
 {{RECENT}}
 
+## Open asks (see "Asks" in the policy)
+
+{{ASKS}}
+
 ## Message from Rex (his instruction; see "Messages from Rex" in the policy)
 
 {{REX}}

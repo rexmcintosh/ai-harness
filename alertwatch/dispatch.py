@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from alertwatch import inbox, ledger, notes
+from alertwatch import asks, inbox, ledger, notes
 from alertwatch.config import Config, load_config
 from alertwatch.result import login_failed, no_model_call, parse_result, proved_idle, started, usage_limit
 from alertwatch.rules import classify, load_rules
@@ -61,7 +61,7 @@ _ALWAYS_DENY = [
 # Neither mode may touch alert-watch's own records (the merge cap, run records,
 # its settings and switches) except through the helpers.
 _OWN_RECORDS = ["actions.jsonl", "state.json", "reruns.json", "session-settings.json", "mcp-empty.json",
-                "PAUSED", "ENABLED", "runs/"]
+                "PAUSED", "ENABLED", "runs/", "asks.json", "asks.lock", "telegram-in.json"]
 
 
 def _rule_path(path: Path) -> str:
@@ -249,11 +249,23 @@ def _recent_lines(recent: list[dict], acts: list[dict]) -> str:
         verdicts = ", ".join(f"{e.get('id')}={e.get('verdict')}" for e in result.get("entries") or []
                              if isinstance(e, dict))
         done = ", ".join(_helper_line(a) for a in acts if a.get("run_id") == r.get("run_id"))
-        needs = " | ".join(str(n) for n in result.get("needs_rex") or [])
+        needs = " | ".join(f"{a['id']} {a['step']}" for a in r.get("asks") or [] if isinstance(a, dict)) \
+            or " | ".join(n[0] for n in map(asks.normalize, result.get("needs_rex") or []) if n)
         out.append(_safe(f"- {r.get('run_id')} {_iso(float(r['started_at']))} status={r.get('status')}"
                          f" reports (data): {firsts or '-'}; verdicts: {verdicts or '-'};"
                          f" helper actions: {done or '-'}; needs_rex: {needs or '-'}"))
     return "\n".join(out)
+
+
+def _asks_lines(state: Path) -> str:
+    rows = asks.open_asks(state)
+    if not rows:
+        return "(none)"
+    more = [f"- and {len(rows) - 20} more (older first)"] if len(rows) > 20 else []
+    rows = rows[-20:]
+    return "\n".join(more + [_safe(f"- {a['id']} ({'Rex said yes; a run is on it' if a['status'] == 'approved' else 'waiting for Rex'}"
+                            f", asked by run {a.get('run_id')}) {a['about'] + ': ' if a.get('about') else ''}{a['step']}")
+                      for a in rows])
 
 
 def build_prompt(cfg: Config, entries: list[dict], recent: list[dict], counts: dict, now: float) -> str:
@@ -278,7 +290,8 @@ def build_prompt(cfg: Config, entries: list[dict], recent: list[dict], counts: d
                 else "\n(He wrote a new message; it replies to no note.)")
     rex_text = "\n\n".join(
         f"<<<MESSAGE FROM REX id={e['id']} captured_at={e.get('captured_at', '')} "
-        f"attempts={e.get('attempts', 0)} may_write={'yes' if rex_may_write(e, cfg, now) else 'no'}>>>\n"
+        f"attempts={e.get('attempts', 0)} may_write={'yes' if rex_may_write(e, cfg, now) else 'no'}"
+        f"{' ask=' + _safe(e['ask_id']) if e.get('ask_id') else ''}>>>\n"
         f"{body(e)}\n<<<END MESSAGE>>>{quoted(e)}"
         for e in rex) or "(none)"
     fills = {
@@ -293,6 +306,7 @@ def build_prompt(cfg: Config, entries: list[dict], recent: list[dict], counts: d
         "RECENT": _recent_lines(recent, ledger.actions(cfg.state_dir)),
         "ENTRIES": reports,
         "REX": rex_text,
+        "ASKS": _asks_lines(cfg.state_dir),
     }
     # One pass: text placed by one fill is never read as another placeholder.
     return re.sub(r"\{\{([A-Z_]+)\}\}", lambda m: fills.get(m.group(1), m.group(0)), template)
@@ -531,6 +545,34 @@ def _read_run(state: Path, run_id: str) -> dict | None:
         return None
 
 
+DONE_VERDICTS = ("fixed", "live_step")
+
+
+def _yes_not_done(rec: dict) -> list[str]:
+    """The asks of an ok yes-run whose entry did not get a done verdict: the run
+    stopped short on purpose (a refused helper, no write approval, unsafe)."""
+    verdicts = {e.get("id"): e.get("verdict") for e in (rec.get("result") or {}).get("entries") or []
+                if isinstance(e, dict)}
+    return [aid for aid, eid in (rec.get("yes") or {}).items() if verdicts.get(eid) not in DONE_VERDICTS]
+
+
+def _settle_asks(state: Path, rec: dict, now: float) -> None:
+    """The asks Rex's yes started. After an ok run: done when its entry's verdict
+    says the step was done, else open again (the run said why in its note). After a
+    failed run: uncertain. A run that was released (usage limit, login) runs again,
+    so they wait."""
+    yes = rec.get("yes") or {}
+    if not yes:
+        return
+    run_id = str(rec.get("run_id"))
+    if rec.get("status") == "ok":
+        short = _yes_not_done(rec)
+        asks.finish(state, [a for a in yes if a not in short], True, run_id, now)
+        asks.reopen(state, short, now)
+    elif rec.get("dest") == "failed":
+        asks.finish(state, list(yes), False, run_id, now)
+
+
 def _recover_batch(cfg: Config, st: dict, run_id: str, now: float) -> bool:
     """A batch a dead dispatcher left. If its run record already holds the decision
     (`dest`), carry it out; the result and pending checks are in the record. If not,
@@ -541,6 +583,8 @@ def _recover_batch(cfg: Config, st: dict, run_id: str, now: float) -> bool:
     if dest and rec.get("note_status") == "queued" and rec.get("note_text") and not any(
             n.get("run_id") == run_id for n in st.get("unsent_notes") or []):
         _queue_note(cfg, st, run_id, rec["note_text"])  # retry_notes sends it this pass
+    if dest:
+        _settle_asks(state, rec, now)   # idempotent: only asks still approved change
     if dest in ("done", "failed"):
         inbox.finish(state, run_id, dest)
     elif dest in ("release", "release_count"):
@@ -550,7 +594,15 @@ def _recover_batch(cfg: Config, st: dict, run_id: str, now: float) -> bool:
         # record), then queue the note, then move the batch: a second crash at any point
         # is finished by the next pass from what is recorded.
         reason = "the dispatcher stopped during this run"
-        text = notes.failure_note({"run_id": run_id, "reason": reason}, [])
+        try:
+            yes_ids = [str(e["ask_id"]) for e in inbox.batch_entries(state, run_id) if e.get("ask_id")]
+        except (OSError, ValueError, TypeError, KeyError):
+            yes_ids = []
+        reopened = [a["id"] for a in asks.finish(state, yes_ids, False, run_id, now)]
+        dropped = asks.drop_run(state, run_id, now)   # made, but no note ever showed them
+        if dropped:
+            _log(now, f"batch {run_id}: closed its asks {', '.join(dropped)} (no note showed them)")
+        text = notes.failure_note({"run_id": run_id, "reason": reason}, [], reopened)
         base = rec if rec.get("run_id") == run_id else {"run_id": run_id, "started_at": now, "entries": []}
         ledger.replace_run(state, {**base, "status": "failed", "reason": reason, "ended_at": now,
                                    "dest": "failed", "note_text": text, "note_status": "queued"})
@@ -780,8 +832,11 @@ def _dispatch(cfg: Config, dry_run: bool, now: Callable[[], float]) -> int:
     # 1. decide; 2. persist the decision and result (a crash after this is finished by
     # _recover_batch, and the pending checks are safe); 3. move the batch; 4. the note.
     if parsed:
-        parsed["needs_rex"] = [*parsed["needs_rex"], *check_result(parsed, [e["id"] for e in looks])]
-        record.update(status="ok", result=parsed, dest="done")
+        long_asks = asks.too_long(parsed["needs_rex"])
+        record.update(status="ok", result=parsed, dest="done",
+                      problems=check_result(parsed, [e["id"] for e in looks]) + (
+                          [f"{long_asks} ask(s) were too long to be made (the others are below). Reply more to see them."]
+                          if long_asks else []))
         st.pop("login_noted", None)  # the login works: the next expiry is told again
     elif hit:
         until = until or ended + cfg.limit_backoff_s
@@ -818,7 +873,16 @@ def _dispatch(cfg: Config, dry_run: bool, now: Callable[[], float]) -> int:
         failed_ids = [e["id"] for e in looks if int(e.get("attempts") or 0) + 1 >= 2]
     else:
         failed_ids = []
+    yes = {str(e["ask_id"]): e["id"] for e in rex_looks if e.get("ask_id")}
+    yes_ids = list(yes)
+    record["yes"] = yes
+    reopened = []
     if record["status"] == "ok":
+        # Ids before the note, so the note can name them. A crash after this leaves
+        # asks with no note; the reminder still shows them.
+        record["asks"] = asks.add(state, parsed["needs_rex"], run_id, ended)
+        record["asks_closed"] = asks.close(state, parsed["closes"], run_id, ended)
+        record["asks_kept"] = _yes_not_done(record)
         text = notes.run_note(record)
     elif record["status"] == "limit":
         part_way = record["dest"] == "failed"
@@ -830,13 +894,16 @@ def _dispatch(cfg: Config, dry_run: bool, now: Callable[[], float]) -> int:
         text = None if st.get("login_noted") else notes.login_note(cfg.login_retry_s)
         st["login_noted"] = True
     else:
-        text = notes.failure_note(record, failed_ids)
+        if record["dest"] == "failed":
+            reopened = [i for i in yes_ids if (asks.get(state, i) or {}).get("status") == asks.APPROVED]
+        text = notes.failure_note(record, failed_ids, reopened)
     # One atomic write holds the decision, the result and the note. The outbox entry
     # comes after it; a crash between them is repaired by _recover_batch, which
     # re-queues a note the record marks queued but the outbox lacks.
     record["note_text"] = text
     record["note_status"] = "queued" if text else "none"
     ledger.update_run(state, run_id, **{k: v for k, v in record.items() if k != "run_id"})
+    _settle_asks(state, record, ended)   # after the decision is saved; recovery redoes it
     item = _queue_note(cfg, st, run_id, text) if text else None
 
     if record["dest"] in ("done", "failed"):

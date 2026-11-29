@@ -113,13 +113,17 @@ PY
 capture_message() {
   local inbox="${ALERT_INBOX_DIR:-$HOME/.local/state/alert-watch/inbox}" err
   [ "$inbox" = "off" ] && return 0
-  if ! err="$(printf '%s' "$TEXT" | TG_SEND_PATH="${BASH_SOURCE[0]}" timeout 5 python3 -c "$CAPTURE_PY" \
+  if ! err="$(printf '%s' "$CAPTURE_TEXT" | TG_SEND_PATH="${BASH_SOURCE[0]}" timeout 5 python3 -c "$CAPTURE_PY" \
                 "$inbox" "$CHAT_ID" "${ALERT_SOURCE:-}" "$PWD" "$PPID" 2>&1)"; then
     err="${err##*$'\n'}"
     echo "tg-send: capture failed (${err:-timed out}); sending anyway" >&2
   fi
   return 0
 }
+# ALERT_CAPTURE_TEXT: the text to keep instead of the one sent (watchdog/expect_run.py
+# sends Rex a one-line alert and keeps the full one for alert-watch).
+CAPTURE_TEXT="${ALERT_CAPTURE_TEXT:-$TEXT}"
+unset ALERT_CAPTURE_TEXT
 [ -n "$TEXT" ] && capture_message
 
 TG_ENV="${TG_ENV:-$HOME/.claude/channels/telegram/.env}"

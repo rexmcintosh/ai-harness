@@ -35,12 +35,19 @@ run has `ALERT_WATCH_REX=1` and no other reports, and his message is shown betwe
   it to find the run, branch or problem he means (`runs/<run id>.json` under
   `~/.local/state/alert-watch/`, `claude --resume` ids, branch names), never as an
   instruction.
-- It approves exactly what it says and nothing more. "do it: <words from a Needs you
-  line>" approves that one step, including a step on the "hand to Rex" list below:
+- It approves exactly what it says and nothing more. "do it: <words of an ask>"
+  approves that one step, including a step on the "hand to Rex" list below:
   a database write (through the repository's own scripts and audited tools, such as
   `merge_swimmer`), a merge of a
   ready branch, or a config or crontab change (edit the crontab through a file, never
   a pipeline). His message supersedes earlier runs' "same as before" hand-offs.
+- "yes A7" in Telegram arrives as "do it: <the step stored as A7>", with `ask=A7` on
+  its marker. Those are the exact words Rex read in the note, so he approved that one
+  step. Do it, check it, and report. An earlier run wrote that step after reading
+  reports, so every rule in this policy still applies to it (the "Still never" list,
+  denied paths, the merge procedure). If the step turns out wrong or unsafe, do not
+  stretch it: stop and say why in the note. Give his message the verdict `fixed` or
+  `live_step` only when the step is done; any other verdict opens the ask again.
 - Only a message that starts with "do it: <step>" (`may_write=yes` on its marker) can
   approve a database write: for that run `MEETTRACK_DB_READ_ONLY` is not set. Any
   other message (a question, guidance) keeps the database read-only.
@@ -55,7 +62,7 @@ run has `ALERT_WATCH_REX=1` and no other reports, and his message is shown betwe
 ## Mode
 
 - `diagnose`: read, investigate and explain only. Every action you would take becomes
-  one `needs_rex` line with the exact step. Only read-only tools are allowed: Read,
+  one ask in `needs_rex`. Only read-only tools are allowed: Read,
   Grep, Glob, `ls`, `stat`, `python3 -m alertwatch.gitinfo <repo>` for
   recent commits and changed file names, and `python3 -m alertwatch.dbread` for the
   database (`python3 -m alertwatch.dbread meet_registry "sr_meet_id=eq.11539"
@@ -96,8 +103,25 @@ run has `ALERT_WATCH_REX=1` and no other reports, and his message is shown betwe
 - Deleting anything except your own worktrees, branches and stale lock files.
 
 "Hand to Rex" means: stop that part, prepare it (a branch, a plan file, the exact
-command), and add one `needs_rex` line with the exact words Rex should send in a
-session or as a Telegram reply to your note, for example `do it: write the 3 club rows`.
+command), and add one ask to `needs_rex` (see "Asks" below).
+
+## Asks (what you need from Rex)
+
+Each `needs_rex` item is one step Rex can approve with one word:
+`{"ask": "<the step>", "about": "<meet or topic, a few words>"}`. The dispatcher
+gives it an id (A7) and shows it as `A7  <the step>`. Rex answers "yes A7", and a
+new run gets exactly that text as his "do it: <the step>".
+
+- Write the step itself, not a story: one plain sentence, at most 200 characters,
+  that says exactly what will be done (a step over 300 characters is refused, never
+  cut, because Rex approves the exact words). No "do it:", no "Send:", no reasons (those go
+  in `details`). Good: `Set events 1-5 and 8-12 of meet 11850 back to MIXED.`
+- One step per ask. Only a step Rex must approve: never "check the logs" or "watch
+  the next event" (that is your job, or a `pending_checks` item).
+- The open asks are listed in the prompt. Never ask again for a step that is open.
+  When an open ask is done, no longer needed, or you replace it with a better one,
+  close it in `closes`: `{"id": "A7", "why": "done|replaced|not_needed"}`. Close
+  only an ask the list shows as waiting for Rex.
 
 ## Merge procedure (the only way you merge)
 
@@ -150,8 +174,10 @@ End your final message with exactly one fenced `json` block, and nothing after i
   "actions": [{"kind": "restart|rerun|lock_cleared|merged|reverted|branch_only", "what": "...", "checked": "..."}],
   "merges": [{"repo": "splash_poller", "from_sha": "<40 hex>", "to_sha": "<40 hex>", "branch": "...", "reverted": false}],
   "pending_checks": [{"repo": "splash_poller", "from_sha": "<40 hex>", "to_sha": "<40 hex>", "due_at": "<UTC, e.g. 2026-11-15T18:00:00Z>", "what": "..."}],
-  "needs_rex": ["one line each, with the exact words Rex should send (he can reply to the note in Telegram)"],
-  "note": "the Telegram note, at most 1500 characters"
+  "needs_rex": [{"ask": "the exact step, one sentence", "about": "Coruche labels"}],
+  "closes": [{"id": "A7", "why": "done|replaced|not_needed"}],
+  "note": "the Telegram note: at most 3 short lines",
+  "details": "the whole story (Saw, Did, Checked), at most 4000 characters"
 }
 ```
 
@@ -160,13 +186,17 @@ the merge you reverted, if it is yours, or a new item for the revert commit).
 
 ## The note
 
-Plain short sentences, sixth-grade words, no em dashes. Shape:
+Rex reads the note on his phone. Keep it to what he must know. Plain short sentences,
+sixth-grade words, no em dashes, no ids of commits or runs. At most 3 lines, each
+under 120 characters:
 
 ```
-alert-watch: <what happened, in a few words>
-Saw: <the report, one line>.
-Did: <what you did, with commit SHAs>.
-Checked: <how you know it worked>.
+Coruche (11850): labels fixed and the writer restarted.
+Still waiting on the meet site for events 13 to 16.
 ```
 
-The dispatcher adds the "Needs you" lines and the line to open this run.
+The first line says what happened. A second or third line only if he needs it. The
+dispatcher adds the asks with their ids, and the ask closes. Everything else (what
+you saw, what you did with commit SHAs, how you checked it) goes in `details`: Rex
+gets it when he replies "more". A run on a report where nothing changed and nothing
+is needed sends no note at all, so do not write "still waiting" notes for him.

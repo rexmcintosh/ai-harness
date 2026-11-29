@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from alertwatch import dispatch, inbox, ledger
+from alertwatch import dispatch, inbox, ledger, notes
 from alertwatch.config import load_config
 
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
@@ -33,6 +33,12 @@ if mode == "ok_quiet":
     out({"is_error": False, "num_turns": 2, "session_id": "sess-q", "result": block({
         "note": "nothing real", "entries": [{"id": i, "verdict": os.environ.get("FAKE_VERDICT", "not_a_failure")}
                                             for i in ids]})})
+if mode == "asks":
+    out({"is_error": False, "num_turns": 3, "session_id": "sess-a", "result": block({
+        "note": "Coruche labels are wrong", "details": "Saw: the long story.",
+        "entries": [{"id": i, "verdict": "needs_rex"} for i in ids],
+        "needs_rex": json.loads(os.environ.get("FAKE_NEEDS", "[]")),
+        "closes": json.loads(os.environ.get("FAKE_CLOSES", "[]"))})})
 if mode == "crash_early":
     sys.exit(1)
 if mode == "bad_due":
@@ -105,7 +111,7 @@ def env(tmp_path, monkeypatch):
     # the run's environment is a whitelist: let the fakes' settings through
     monkeypatch.setattr(dispatch, "_ENV_KEEP", dispatch._ENV_KEEP + (
         "FAKE_CLAUDE_PROMPT", "FAKE_CLAUDE_ARGV", "FAKE_CLAUDE_ENV", "FAKE_TG_LOG", "FAKE_CLAUDE_MODE",
-        "FAKE_LIMIT_EPOCH", "FAKE_TURNS", "FAKE_VERDICT", "FAKE_CHILD_PID"))
+        "FAKE_LIMIT_EPOCH", "FAKE_TURNS", "FAKE_VERDICT", "FAKE_CHILD_PID", "FAKE_NEEDS", "FAKE_CLOSES"))
     state = tmp_path / "state"
     cfg = load_config(env={"ALERT_WATCH_STATE": str(state), "ALERT_WATCH_TG_SEND": str(tg),
                            "ALERT_WATCH_CLAUDE": str(claude)})
@@ -183,8 +189,9 @@ def test_ok_run_sends_one_note_and_records_session(env):
     assert rec["entries"][0]["id"] == eid
     (note,) = sent(env)
     assert note["source"] == "alert-watch"
-    assert note["text"].startswith("alert-watch: restarted the writer")
-    assert "claude --resume sess-ok" in note["text"]
+    assert note["text"].startswith("restarted the writer")
+    assert "claude --resume" not in note["text"]      # the note stays short; "more" has it
+    assert "claude --resume sess-ok" in notes.details_text(rec)
     assert not list((env["state"] / "inbox").glob("*.json"))
     assert not list((env["state"] / "batch").iterdir())
 
@@ -223,7 +230,8 @@ def test_second_early_crash_moves_entry_to_failed(env, monkeypatch):
     go(env)
     go(env)
     assert not list((env["state"] / "inbox").glob("*.json"))
-    assert any(eid in n["text"] for n in sent(env))
+    assert any("will not be tried again" in n["text"] for n in sent(env))
+    assert any(eid in json.dumps(r["entries"]) for r in runs(env) if r["status"] == "failed")
 
 
 def test_crash_after_start_goes_to_failed_no_retry(env, monkeypatch):
@@ -232,7 +240,8 @@ def test_crash_after_start_goes_to_failed_no_retry(env, monkeypatch):
     go(env)
     assert not list((env["state"] / "inbox").glob("*.json"))
     assert list((env["state"] / "failed").iterdir())
-    assert "claude --resume sess-late" in sent(env)[0]["text"]
+    assert "Reply more for details" in sent(env)[0]["text"]
+    assert "claude --resume sess-late" in notes.details_text(runs(env)[0])
 
 
 def test_timeout_kills_and_reports(env, monkeypatch):
@@ -409,7 +418,7 @@ def test_report_without_a_verdict_is_named_for_rex(env, monkeypatch):
     eid = report(env)
     go(env)
     (note,) = sent(env)
-    assert f"Needs you: report {eid} got no valid verdict" in note["text"]
+    assert f"Problem: report {eid} got no valid verdict" in note["text"]
 
 
 def test_report_cannot_fake_the_end_marker(env):
@@ -665,7 +674,7 @@ def test_a_note_is_in_the_outbox_before_it_is_sent(env, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         go(env)
     st = json.loads((env["state"] / "state.json").read_text())
-    assert st["unsent_notes"] and st["unsent_notes"][0]["text"].startswith("alert-watch: restarted the writer")
+    assert st["unsent_notes"] and st["unsent_notes"][0]["text"].startswith("restarted the writer")
 
 
 def test_no_turn_count_is_not_proof_of_idle(env, monkeypatch):
@@ -698,7 +707,7 @@ def test_a_crash_after_the_decision_still_delivers_the_note(env, monkeypatch):
     assert sent(env) == []
     go(env)  # recovery: the batch is finished as recorded, the queued note goes out
     (note,) = sent(env)
-    assert note["text"].startswith("alert-watch: restarted the writer")
+    assert note["text"].startswith("restarted the writer")
     assert list((env["state"] / "done").iterdir())
 
 
@@ -758,7 +767,7 @@ def test_a_crash_between_the_record_and_the_outbox_sends_only_the_real_note(env,
     monkeypatch.setattr(dispatch, "_queue_note", real_queue)
     go(env)
     texts = [n["text"] for n in sent(env)]
-    assert len(texts) == 1 and texts[0].startswith("alert-watch: restarted the writer")
+    assert len(texts) == 1 and texts[0].startswith("restarted the writer")
     rec = runs(env)[0]
     assert rec["status"] == "ok" and rec["result"]["entries"]
     assert list((env["state"] / "done").iterdir())
@@ -1223,7 +1232,7 @@ def test_expired_login_keeps_the_reports_and_never_pauses(env, monkeypatch):
     assert ledger.fail_streak(env["state"]) == 0
     assert _state(env)["login_until"] > time.time()
     (note,) = sent(env)
-    assert "Claude login" in note["text"] and "wait in the inbox" in note["text"]
+    assert "Claude login" in note["text"] and "/login" in note["text"]
     # inside the retry wait: no new run
     env["prompt.txt"].unlink()
     go(env)
@@ -1412,3 +1421,113 @@ def test_extra_fields_never_replace_core_fields(env):
                           extra={"source": "x", "attempts": 9, "reply_to": "n"})
     e = json.loads((env["state"] / "inbox" / f"{eid}.json").read_text())
     assert e["source"] == "rex-telegram" and e["attempts"] == 0 and e["reply_to"] == "n"
+
+
+
+# --- asks (alertwatch/asks.py) -------------------------------------------------
+
+from alertwatch import asks  # noqa: E402
+
+
+def test_asks_get_ids_in_the_note_and_are_listed_for_the_next_run(env, monkeypatch):
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "asks")
+    monkeypatch.setenv("FAKE_NEEDS", json.dumps([
+        {"ask": "Set events 1-5 of meet 11850 back to MIXED.", "about": "Coruche"},
+        "Old style. Send: do it: merge the 9 Coruche stubs"]))
+    report(env)
+    go(env)
+    (note,) = sent(env)
+    assert note["text"] == ("Coruche labels are wrong\n\n"
+                            "A1  Set events 1-5 of meet 11850 back to MIXED.\n"
+                            "A2  merge the 9 Coruche stubs\n\n"
+                            "Reply: yes A1, no A1, or more A1.")
+    assert [a["id"] for a in runs(env)[0]["asks"]] == ["A1", "A2"]
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "ok")
+    report(env)
+    go(env)
+    prompt = env["prompt.txt"].read_text()
+    assert "- A1 (waiting for Rex, asked by run" in prompt and "Coruche: Set events 1-5" in prompt
+
+
+def test_a_run_closes_an_open_ask(env, monkeypatch):
+    a = asks.add(env["state"], ["Set events to MIXED."], "r0", time.time())[0]
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "asks")
+    monkeypatch.setenv("FAKE_CLOSES", json.dumps([{"id": a["id"], "why": "replaced"}]))
+    report(env)
+    go(env)
+    assert sent(env)[0]["text"].endswith(f"Closed: {a['id']} (replaced).")
+    assert asks.get(env["state"], a["id"])["status"] == "replaced"
+
+
+def _yes(env, aid):
+    with asks.locked(env["state"]) as data:
+        asks.find(data, aid).update(status="approved", approved_at=time.time())
+    inbox.ensure_dirs(env["state"])
+    step = asks.get(env["state"], aid)["step"]
+    return inbox.add_entry(env["state"], f"do it: {step}", dispatch.REX_SOURCE, eid=f"tg-9-{aid}",
+                           chat_id="7735693897", extra={"tg_date": int(time.time()), "ask_id": aid})
+
+
+def test_rex_yes_runs_the_step_and_closes_the_ask(env):
+    a = asks.add(env["state"], ["Set events to MIXED."], "r0", time.time())[0]
+    _yes(env, a["id"])
+    go(env, mode="act")
+    prompt = env["prompt.txt"].read_text()
+    assert f"may_write=yes ask={a['id']}>>>\ndo it: Set events to MIXED." in prompt
+    assert "MEETTRACK_DB_READ_ONLY" not in json.loads(env["env.json"].read_text())
+    assert asks.get(env["state"], a["id"])["status"] == "done"
+
+
+def test_a_failed_yes_run_is_uncertain_and_not_offered_again(env, monkeypatch):
+    a = asks.add(env["state"], ["Set events to MIXED."], "r0", time.time())[0]
+    _yes(env, a["id"])
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "crash_late")
+    go(env, mode="act")
+    assert asks.get(env["state"], a["id"])["status"] == "uncertain"
+    assert f"{a['id']} did not finish. It may have done part of the step" in sent(env)[0]["text"]
+
+
+def test_asks_from_a_run_that_died_before_its_note_are_dropped(env, monkeypatch):
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "asks")
+    monkeypatch.setenv("FAKE_NEEDS", json.dumps(["Set events to MIXED."]))
+    real = notes.run_note
+
+    def crash(*a, **k):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(notes, "run_note", crash)
+    report(env)
+    with pytest.raises(KeyboardInterrupt):
+        go(env)
+    assert asks.get(env["state"], "A1")["status"] == "open"     # made, never shown
+    monkeypatch.setattr(notes, "run_note", real)
+    go(env)                                                      # recovery
+    assert asks.get(env["state"], "A1")["status"] == "dropped"
+    assert asks.reminder(dataclasses.replace(env["cfg"], quiet_hours=(0, 0)), time.time() + 10 ** 6) is None
+    (note,) = sent(env)
+    assert "failed" in note["text"] and "A1" not in note["text"]
+
+
+def test_a_crash_after_the_decision_still_closes_the_yes_ask(env, monkeypatch):
+    a = asks.add(env["state"], ["Set events to MIXED."], "r0", time.time())[0]
+    _yes(env, a["id"])
+    real = dispatch._settle_asks
+
+    def crash(*args, **kw):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(dispatch, "_settle_asks", crash)
+    with pytest.raises(KeyboardInterrupt):
+        go(env, mode="act")
+    assert asks.get(env["state"], a["id"])["status"] == "approved"
+    monkeypatch.setattr(dispatch, "_settle_asks", real)
+    go(env, mode="act")                                          # recovery, from the saved decision
+    assert asks.get(env["state"], a["id"])["status"] == "done"
+
+
+def test_a_yes_run_that_stops_short_opens_the_ask_again(env, monkeypatch):
+    a = asks.add(env["state"], ["Set events to MIXED."], "r0", time.time())[0]
+    _yes(env, a["id"])
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "ok_quiet")
+    monkeypatch.setenv("FAKE_VERDICT", "needs_rex")             # the run did not do the step
+    go(env, mode="act")
+    assert asks.get(env["state"], a["id"])["status"] == "open"
+    assert f"{a['id']} was not done (see above). It is open again" in sent(env)[0]["text"]
