@@ -1438,15 +1438,17 @@ def test_asks_get_ids_in_the_note_and_are_listed_for_the_next_run(env, monkeypat
     go(env)
     (note,) = sent(env)
     assert note["text"] == ("Coruche labels are wrong\n\n"
+                            "Waiting on you:\n"
                             "A1  Set events 1-5 of meet 11850 back to MIXED.\n"
-                            "A2  merge the 9 Coruche stubs\n\n"
-                            "Reply: yes A1, no A1, or more A1.")
+                            "A2  merge the 9 Coruche stubs (database change).\n"
+                            "Reply yes or no with the id, like yes A1. Reply more A1 for details.")
     assert [a["id"] for a in runs(env)[0]["asks"]] == ["A1", "A2"]
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "ok")
     report(env)
     go(env)
     prompt = env["prompt.txt"].read_text()
-    assert "- A1 (waiting for Rex, asked by run" in prompt and "Coruche: Set events 1-5" in prompt
+    assert "- A1 (waiting for Rex, asked by run" in prompt
+    assert "about: Coruche; Rex sees: Set events 1-5" in prompt and "step: Set events 1-5" in prompt
 
 
 def test_a_run_closes_an_open_ask(env, monkeypatch):
@@ -1455,7 +1457,7 @@ def test_a_run_closes_an_open_ask(env, monkeypatch):
     monkeypatch.setenv("FAKE_CLOSES", json.dumps([{"id": a["id"], "why": "replaced"}]))
     report(env)
     go(env)
-    assert sent(env)[0]["text"].endswith(f"Closed: {a['id']} (replaced).")
+    assert a["id"] not in sent(env)[0]["text"]          # closed asks are not listed
     assert asks.get(env["state"], a["id"])["status"] == "replaced"
 
 
@@ -1530,4 +1532,4 @@ def test_a_yes_run_that_stops_short_opens_the_ask_again(env, monkeypatch):
     monkeypatch.setenv("FAKE_VERDICT", "needs_rex")             # the run did not do the step
     go(env, mode="act")
     assert asks.get(env["state"], a["id"])["status"] == "open"
-    assert f"{a['id']} was not done (see above). It is open again" in sent(env)[0]["text"]
+    assert f"Waiting on you:\n{a['id']}  Set events to MIXED." in sent(env)[0]["text"]

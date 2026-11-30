@@ -28,21 +28,21 @@ ASKS_SHOWN = 6
 
 
 def asks_block(asks: list[dict]) -> list[str]:
+    from .asks import waiting_block
     if not asks:
         return []
-    first = asks[0]["id"]
-    more = [f"and {len(asks) - ASKS_SHOWN} more: reply list."] if len(asks) > ASKS_SHOWN else []
-    return ["", *[f"{a['id']}  {a['step']}" for a in asks[:ASKS_SHOWN]], *more, "",
-            f"Reply: yes {first}, no {first}, or more {first}."]
+    return ["", *waiting_block(asks[:ASKS_SHOWN], max(0, len(asks) - ASKS_SHOWN))]
 
 
 def run_note(record: dict) -> str | None:
-    """A short note: what happened (at most 3 lines), then each ask with its id.
-    None when the run found nothing new: every verdict quiet, no action, no ask, no
-    ask closed. A run on Rex's own message always answers him."""
+    """A short note: what happened (at most 3 lines), then what waits on Rex: the
+    run's new asks and any ask he said yes to that the run did not do (open again).
+    Closed asks are not listed: he only needs what still waits on him. None when the
+    run found nothing new: every verdict quiet, no action, no ask, no ask closed. A
+    run on Rex's own message always answers him."""
     result = record.get("result") or {}
     verdicts = [e.get("verdict") for e in result.get("entries") or [] if isinstance(e, dict)]
-    asks = [a for a in record.get("asks") or [] if isinstance(a, dict)]
+    asks = [a for a in (record.get("asks") or []) + (record.get("asks_again") or []) if isinstance(a, dict)]
     closed = [a for a in record.get("asks_closed") or [] if isinstance(a, dict)]
     problems = [str(p) for p in record.get("problems") or []]
     rex = any(e.get("rule") == "rex-reply" for e in record.get("entries") or [] if isinstance(e, dict))
@@ -52,18 +52,7 @@ def run_note(record: dict) -> str | None:
     lines = headline(result.get("note"))
     lines += [f"Problem: {p[:300]}" for p in problems[:3]]
     lines += asks_block(asks)
-    kept = [str(i) for i in record.get("asks_kept") or []]
-    if kept:
-        ids = ", ".join(kept)
-        lines += ["", f"{ids} was not done (see above). It is open again: reply yes {kept[0]} or no {kept[0]}."]
-    if closed:
-        lines += ["", "Closed: " + ", ".join(f"{a['id']} ({_why(a)})" for a in closed) + "."]
     return "\n".join(lines).strip() or None
-
-
-def _why(ask: dict) -> str:
-    return {"done": "done", "replaced": "replaced", "closed": "not needed"}.get(
-        str(ask.get("status")), str(ask.get("status")))
 
 
 def details_text(record: dict, ask: dict | None = None) -> str:
@@ -71,15 +60,16 @@ def details_text(record: dict, ask: dict | None = None) -> str:
     result = record.get("result") or {}
     parts = []
     if ask:
-        parts.append(f"{ask['id']}  {ask['step']}")
+        from .asks import say
+        parts.append(f"{ask['id']}  {say(ask)}\nThe exact step: {ask['step']}")
     for key in ("note", "details"):
         text = str(result.get(key) or "").strip()
         if text:
             parts.append(text)
-    from .asks import STEP_MAX
+    from .asks import STEP_MAX, _raw_step
     for item in result.get("needs_rex") or []:
-        raw = (item.get("ask") or "") if isinstance(item, dict) else item
-        if len(" ".join(str(raw or "").split())) > STEP_MAX:
+        raw = _raw_step(item)
+        if len(" ".join(raw.split())) > STEP_MAX:
             parts.append(f"Too long to be an ask (send it as your own words if you want it): {raw}")
     if record.get("reason") and record.get("status") != "ok":
         parts.append(f"The run ended: {record['reason']}.")

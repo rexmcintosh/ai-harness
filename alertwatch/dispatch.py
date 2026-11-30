@@ -264,7 +264,8 @@ def _asks_lines(state: Path) -> str:
     more = [f"- and {len(rows) - 20} more (older first)"] if len(rows) > 20 else []
     rows = rows[-20:]
     return "\n".join(more + [_safe(f"- {a['id']} ({'Rex said yes; a run is on it' if a['status'] == 'approved' else 'waiting for Rex'}"
-                            f", asked by run {a.get('run_id')}) {a['about'] + ': ' if a.get('about') else ''}{a['step']}")
+                            f", asked by run {a.get('run_id')}) about: {a.get('about') or '-'};"
+                            f" Rex sees: {asks.say(a)} step: {a['step']}")
                       for a in rows])
 
 
@@ -490,6 +491,11 @@ def _deliver(cfg: Config, st: dict, item: dict, now: float) -> str:
     item["state"] = "sending"
     _save_state(cfg.state_dir, st)
     status = notes.send(cfg, item["text"])
+    if status != "failed":
+        try:                            # it named them: no reminder right after it
+            asks.shown(cfg.state_dir, item["text"], now)
+        except (OSError, ValueError):
+            pass
     item["tries"] = item.get("tries", 0) + 1
     if status == "failed" and item["tries"] < NOTE_TRIES:
         item["state"] = "failed"
@@ -883,6 +889,7 @@ def _dispatch(cfg: Config, dry_run: bool, now: Callable[[], float]) -> int:
         record["asks"] = asks.add(state, parsed["needs_rex"], run_id, ended)
         record["asks_closed"] = asks.close(state, parsed["closes"], run_id, ended)
         record["asks_kept"] = _yes_not_done(record)
+        record["asks_again"] = asks.kept_for_note(state, record["asks_kept"])
         text = notes.run_note(record)
     elif record["status"] == "limit":
         part_way = record["dest"] == "failed"

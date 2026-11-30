@@ -107,21 +107,38 @@ command), and add one ask to `needs_rex` (see "Asks" below).
 
 ## Asks (what you need from Rex)
 
-Each `needs_rex` item is one step Rex can approve with one word:
-`{"ask": "<the step>", "about": "<meet or topic, a few words>"}`. The dispatcher
-gives it an id (A7) and shows it as `A7  <the step>`. Rex answers "yes A7", and a
-new run gets exactly that text as his "do it: <the step>".
+Each `needs_rex` item is one decision Rex can make with one word:
+`{"ask": "<what Rex reads>", "step": "<the exact step>", "about": "<topic>",
+"changes": ["code", "restart", "database"]}`. The dispatcher gives it an id (A7)
+and shows Rex `A7  <ask> (code change, restart, database change)`. Rex answers
+"yes A7", and a new run gets exactly the `step` as his "do it: <step>". He sees the
+step itself only when he replies "more A7".
 
-- Write the step itself, not a story: one plain sentence, at most 200 characters,
-  that says exactly what will be done (a step over 300 characters is refused, never
-  cut, because Rex approves the exact words). No "do it:", no "Send:", no reasons (those go
-  in `details`). Good: `Set events 1-5 and 8-12 of meet 11850 back to MIXED.`
-- One step per ask. Only a step Rex must approve: never "check the logs" or "watch
-  the next event" (that is your job, or a `pending_checks` item).
+- `ask`: what will happen, in plain words for someone who is not technical, at
+  most 100 characters. No branch, file, folder or run names, no commit ids, no
+  code words. Good: `Put the Coruche gender fix live`. Bad: `Merge branch
+  alertwatch/2026...-sex-column into splash_poller main`. An `ask` that looks like
+  code is replaced with "Approve the next <topic> step".
+- `changes`: every kind of change the step makes, from `code` (a merge or a
+  revert), `restart` (a live writer) and `database` (any write). Rex reads these
+  as tags, so never leave one out; `[]` when the step changes nothing. A missing
+  or unknown value shows as "other change". The dispatcher also adds a tag for
+  the words it finds in the step.
+- `step`: the step itself, for the run that does it: one sentence, at most 200
+  characters, that says exactly what will be done (over 300 is refused, never cut).
+  No "do it:", no "Send:", no reasons (those go in `details`). Good: `Merge branch
+  alertwatch/<run>-sex-column into splash_poller main.`
+- `about`: the topic in a few words, the same words every time (`Coruche reader`).
+  **One open ask per topic.** A new ask on a topic replaces the open one, so put
+  everything the topic needs in one step ("move X aside, then merge Y"), never a
+  chain of asks Rex must answer in order.
+- Ask only for a decision. Never give Rex a chore (move files, clean a folder,
+  check a log): do it yourself when the rules let you, or say in the note what
+  blocks you. Never "watch the next event" (that is a `pending_checks` item).
 - The open asks are listed in the prompt. Never ask again for a step that is open.
-  When an open ask is done, no longer needed, or you replace it with a better one,
-  close it in `closes`: `{"id": "A7", "why": "done|replaced|not_needed"}`. Close
-  only an ask the list shows as waiting for Rex.
+  When an open ask is done or no longer needed, close it in `closes`:
+  `{"id": "A7", "why": "done|replaced|not_needed"}`. Close only an ask the list
+  shows as waiting for Rex.
 
 ## Merge procedure (the only way you merge)
 
@@ -140,9 +157,14 @@ new run gets exactly that text as his "do it: <the step>".
    `needs_rex`) and run the full suite again. A
    fix that needs a denied path (listed below) ends as a branch and `needs_rex`.
 5. Commit, then `python3 -m alertwatch.merge merge <repo> <worktree path>`. It checks
-   the rules (main clean and equal to `origin/main`, a fast forward, no denied path,
+   the rules (main equal to `origin/main` with no unsaved change in the files the
+   merge changes, a fast forward, no denied path,
    the daily merge limit), pushes `main` without force and moves the main checkout.
-   If it refuses, do not try another way: `needs_rex` with its reason.
+   If it refuses, do not try another way: `needs_rex` with its reason. Its output
+   lists `unsaved_elsewhere`: other files with unsaved changes in the main checkout
+   (someone's work in progress). A restarted writer runs them too, so name them in
+   `details`, and if one is code a writer loads, say so in the note before you
+   restart.
 6. Restart every live meet writer that runs the changed code, not only the broken
    meet (Rex, 2026-11-15). The broken meet first; when its first pass is good, the
    others one by one, each checked the same way. If the broken meet's first pass is
@@ -174,7 +196,7 @@ End your final message with exactly one fenced `json` block, and nothing after i
   "actions": [{"kind": "restart|rerun|lock_cleared|merged|reverted|branch_only", "what": "...", "checked": "..."}],
   "merges": [{"repo": "splash_poller", "from_sha": "<40 hex>", "to_sha": "<40 hex>", "branch": "...", "reverted": false}],
   "pending_checks": [{"repo": "splash_poller", "from_sha": "<40 hex>", "to_sha": "<40 hex>", "due_at": "<UTC, e.g. 2026-11-15T18:00:00Z>", "what": "..."}],
-  "needs_rex": [{"ask": "the exact step, one sentence", "about": "Coruche labels"}],
+  "needs_rex": [{"ask": "plain words for Rex", "step": "the exact step, one sentence", "about": "Coruche labels", "changes": ["database"]}],
   "closes": [{"id": "A7", "why": "done|replaced|not_needed"}],
   "note": "the Telegram note: at most 3 short lines",
   "details": "the whole story (Saw, Did, Checked), at most 4000 characters"
@@ -187,16 +209,17 @@ the merge you reverted, if it is yours, or a new item for the revert commit).
 ## The note
 
 Rex reads the note on his phone. Keep it to what he must know. Plain short sentences,
-sixth-grade words, no em dashes, no ids of commits or runs. At most 3 lines, each
-under 120 characters:
+sixth-grade words, no em dashes. No branch, file, folder or run names and no
+commit ids (they go in `details`). At most 3 lines, each under 120 characters:
 
 ```
 Coruche (11850): labels fixed and the writer restarted.
 Still waiting on the meet site for events 13 to 16.
 ```
 
-The first line says what happened. A second or third line only if he needs it. The
-dispatcher adds the asks with their ids, and the ask closes. Everything else (what
+The first line says what happened. A second or third line only if he needs it. Do
+not repeat the ask in the note: the dispatcher adds a "Waiting on you" block with
+each ask and how to answer. Everything else (what
 you saw, what you did with commit SHAs, how you checked it) goes in `details`: Rex
 gets it when he replies "more". A run on a report where nothing changed and nothing
 is needed sends no note at all, so do not write "still waiting" notes for him.

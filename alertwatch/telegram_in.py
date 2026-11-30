@@ -162,25 +162,50 @@ HELP = ("Reply yes A7 to approve A7, no A7 to close it, more A7 for the details,
         "or list to see what waits on you. Any other words go to alert-watch as your instruction.")
 _WORD_CMDS = {"list": "list", "status": "list", "open": "list", "asks": "list",
               "help": "help", "?": "help"}
-_CMD_RE = re.compile(r"^\s*(yes|no|more)\b(.*)$", re.IGNORECASE | re.DOTALL)
-_FILLER_RE = re.compile(r"\band\b|[\s,.;:!?&+]", re.IGNORECASE)
+_VERBS = ("yes", "no", "more")
+_TOKEN_RE = re.compile(r"[a-z0-9]+", re.IGNORECASE)
+_FILLERS = {"and", "to", "for", "both", "please"}
+_PUNCT_RE = re.compile(r"[\s,.;:!?&+]")
 
 
-def command(text: str) -> tuple[str, list[str]] | None:
-    """("yes"|"no"|"more"|"list"|"help", ["A7", ...]) for a short command, else None
-    (the text is an instruction for a run). Only ids and "and" may follow the word:
-    "yes A7 but first check X" is an instruction, not a yes."""
+def command(text: str) -> tuple[str, list[str]] | list[tuple[str, list[str]]] | None:
+    """A short command, else None (the text is an instruction for a run).
+
+    ("list"|"help", []), or (word, ["A7", ...]) for one yes, no or more, or a list
+    of them when one message holds several: "yes A1 and yes A2", "yes A1, no A2".
+    Only ids, those words and "and", "to", "for", "both", "please" may appear:
+    "yes A7 but first check X" is an instruction, not a yes. A word may stand
+    without an id only when it is the only one (a bare "yes" answers the note it
+    replies to)."""
     word = text.strip().lower().rstrip(" .!?") or text.strip()
     if word in _WORD_CMDS:
         return _WORD_CMDS[word], []
-    m = _CMD_RE.match(text)
-    if not m:
+    if _PUNCT_RE.sub("", _TOKEN_RE.sub("", text)):
+        return None                 # other characters: not a command
+    cmds: list[tuple[str, list[str]]] = []
+    for tok in _TOKEN_RE.findall(text):
+        low = tok.lower()
+        if low in _VERBS:
+            cmds.append((low, []))
+        elif asks.ID_RE.fullmatch(tok) and cmds:
+            aid = f"A{int(tok[1:])}"
+            if aid not in cmds[-1][1]:
+                cmds[-1][1].append(aid)
+        elif low not in _FILLERS or not cmds:
+            return None
+    if not cmds or (len(cmds) > 1 and any(not ids for _, ids in cmds)):
         return None
-    rest = m.group(2)
-    ids = [f"A{int(n)}" for n in asks.ID_RE.findall(rest)]
-    if _FILLER_RE.sub("", asks.ID_RE.sub("", rest)):
-        return None
-    return m.group(1).lower(), list(dict.fromkeys(ids))
+    merged: dict[str, list[str]] = {}
+    for w, ids in cmds:
+        merged.setdefault(w, [])
+        merged[w] += [i for i in ids if i not in merged[w]]
+    if len(merged) == 1:
+        w = next(iter(merged))
+        return w, merged[w]
+    named = [i for ids in merged.values() for i in ids]
+    if len(named) != len(set(named)):
+        return None                 # "yes A1 no A1": not clear, so a run reads it
+    return list(merged.items())
 
 
 def _quoted_ids(state: Path, quoted: str) -> list[str]:
@@ -205,9 +230,20 @@ def _run(state: Path, run_id: str) -> dict:
         return {}
 
 
-def answer(cfg: Config, msg: dict, uid: int, cmd: tuple[str, list[str]], now: float) -> tuple[str, int] | None:
-    """(the reply for Rex, how many inbox entries it made) for one command; None when
-    it is not a command after all (a bare yes or no to a note with no ask)."""
+def answer(cfg: Config, msg: dict, uid: int, cmd, now: float) -> tuple[str, int] | None:
+    """(the reply for Rex, how many inbox entries it made) for one command, or for
+    a list of them from one message; None when it is not a command after all (a
+    bare yes or no to a note with no ask)."""
+    if isinstance(cmd, list):
+        replies, made_all, started_all = [], 0, []
+        for one in cmd:
+            reply, made, started = _answer_ids(cfg, msg, uid, one[0], one[1], now)
+            replies += [r for r in reply if r]
+            made_all += made
+            started_all += started
+        if started_all:
+            replies.insert(0, ack_text(cfg, now, started_all))
+        return "\n".join(replies), made_all
     state = cfg.state_dir
     word, ids = cmd
     quoted = str(entry_fields(msg)[1].get("reply_to") or "")
@@ -230,6 +266,16 @@ def answer(cfg: Config, msg: dict, uid: int, cmd: tuple[str, list[str]], now: fl
             return None             # a plain answer to a run's question: it goes to a run
         if len(ids) > 1:
             return f"Which one? Send {word} A7 (the ask's id). Send list to see them.", 0
+    lines, made, started = _answer_ids(cfg, msg, uid, word, ids, now)
+    if started:
+        lines.insert(0, ack_text(cfg, now, started))
+    return "\n".join(lines), made
+
+
+def _answer_ids(cfg: Config, msg: dict, uid: int, word: str, ids: list[str],
+                now: float) -> tuple[list[str], int, list[str]]:
+    """(reply lines, inbox entries made, asks started) for one word and its ids."""
+    state = cfg.state_dir
     lines, made, started = [], 0, []
     for aid in ids:
         if word == "more":
@@ -256,9 +302,7 @@ def answer(cfg: Config, msg: dict, uid: int, cmd: tuple[str, list[str]], now: fl
                                 extra={"tg_date": int(msg["date"]), "ask_id": ask["id"]})
                 made += 1
             started.append(ask["id"])
-    if started:
-        lines.insert(0, ack_text(cfg, now, started))
-    return "\n".join(lines), made
+    return lines, made, started
 
 
 def poll(cfg: Config, *, now: Callable[[], float] = time.time,
@@ -303,7 +347,8 @@ def poll(cfg: Config, *, now: Callable[[], float] = time.time,
         handled = answer(cfg, msg, uid, cmd, t) if cmd else None
         if handled:
             reply, made = handled
-            _log(t, f"update {uid}: Rex's {cmd[0]} {' '.join(cmd[1])}".rstrip())
+            said = cmd if isinstance(cmd, list) else [cmd]
+            _log(t, f"update {uid}: Rex's " + ", ".join(f"{w} {' '.join(i)}".rstrip() for w, i in said))
             if reply:
                 replies.append(reply)
         elif msg:
@@ -327,7 +372,8 @@ def poll(cfg: Config, *, now: Callable[[], float] = time.time,
 
 def _send(cfg: Config, send, text: str, now: float) -> None:
     try:
-        send(cfg, text)
+        if send(cfg, text) != "failed":
+            asks.shown(cfg.state_dir, text, now)   # it named them: no reminder right after
     except Exception as exc:         # noqa: BLE001
         _log(now, f"a reply was not sent ({type(exc).__name__})")
 

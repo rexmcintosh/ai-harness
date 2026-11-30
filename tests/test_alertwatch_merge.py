@@ -441,3 +441,59 @@ def test_a_branch_with_a_merge_commit_is_refused(world, capsys):
     assert run(world, "merge", "repo", str(wt)) == 2
     assert "merge commits" in capsys.readouterr().err
     assert git(world["origin"], "rev-parse", "main") == before
+
+
+def test_unsaved_work_in_other_files_does_not_block_a_merge(world):
+    # 29 Nov: another session's unsaved edits (in files the fix did not touch) made the
+    # helper refuse, and the run asked Rex to move them. The fast forward leaves them alone.
+    wt = fix_worktree(world)
+    (world["repo"] / "web" / "page.ts").write_text("someone's unsaved edit\n")
+    assert run(world, "merge", "repo", str(wt)) == 0
+    assert git(world["repo"], "rev-parse", "main") == git(wt, "rev-parse", "HEAD")
+    assert (world["repo"] / "web" / "page.ts").read_text() == "someone's unsaved edit\n"
+    assert (world["repo"] / "app.py").read_text() == "x = 2\n"
+
+
+def test_a_merge_names_the_unsaved_files_it_left(world, capsys):
+    wt = fix_worktree(world)
+    (world["repo"] / "web" / "page.ts").write_text("someone's unsaved edit\n")
+    assert run(world, "merge", "repo", str(wt)) == 0
+    assert json.loads(capsys.readouterr().out)["unsaved_elsewhere"] == ["web/page.ts"]
+
+
+def test_unsaved_work_in_a_file_the_merge_changes_is_refused_before_the_push(world, capsys):
+    wt = fix_worktree(world)
+    before = git(world["origin"], "rev-parse", "main")
+    (world["repo"] / "app.py").write_text("local edit\n")
+    assert run(world, "merge", "repo", str(wt)) == 2
+    assert git(world["origin"], "rev-parse", "main") == before and ledger.actions(world["state"]) == []
+    assert "files this changes: app.py" in capsys.readouterr().err
+
+
+def test_a_revert_checks_only_the_files_its_merge_changed(world, capsys):
+    wt = fix_worktree(world)
+    assert run(world, "merge", "repo", str(wt)) == 0
+    head = git(wt, "rev-parse", "HEAD")
+    (world["repo"] / "web" / "page.ts").write_text("unsaved\n")
+    capsys.readouterr()
+    assert run(world, "revert", "repo", head) == 0
+    assert (world["repo"] / "app.py").read_text() == "x = 1\n"
+    assert (world["repo"] / "web" / "page.ts").read_text() == "unsaved\n"
+    assert json.loads(capsys.readouterr().out)["unsaved_elsewhere"] == ["web/page.ts"]
+
+
+def test_a_revert_refuses_unsaved_work_in_its_files(world):
+    wt = fix_worktree(world)
+    assert run(world, "merge", "repo", str(wt)) == 0
+    head = git(wt, "rev-parse", "HEAD")
+    (world["repo"] / "app.py").write_text("unsaved\n")
+    assert run(world, "revert", "repo", head) == 2
+    assert (world["repo"] / "app.py").read_text() == "unsaved\n"
+
+
+def test_a_half_done_git_operation_in_the_main_checkout_is_refused(world):
+    wt = fix_worktree(world)
+    (world["repo"] / ".git" / "MERGE_HEAD").write_text(git(world["repo"], "rev-parse", "HEAD") + "\n")
+    before = git(world["origin"], "rev-parse", "main")
+    assert run(world, "merge", "repo", str(wt)) == 2
+    assert git(world["origin"], "rev-parse", "main") == before

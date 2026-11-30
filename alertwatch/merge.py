@@ -93,13 +93,51 @@ def denied(paths: list[str], rules: tuple[str, ...]) -> list[str]:
     return out
 
 
-def _check_main(repo: Path) -> str:
-    """The main checkout is on main, clean (tracked files) and equal to origin/main."""
+_UNMERGED = ("DD", "AU", "UD", "UA", "DU", "AA", "UU")
+_IN_PROGRESS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "rebase-merge",
+                "rebase-apply", "BISECT_LOG")
+
+
+def _dirty(repo: Path) -> set[str]:
+    """Tracked files with uncommitted changes in the main checkout (both names of a
+    rename). A merge, rebase or similar left half done, or an unmerged file, refuses:
+    the local fast forward after the push would fail."""
+    gitdir = Path(_git(repo, "rev-parse", "--path-format=absolute", "--git-dir"))
+    busy = [n for n in _IN_PROGRESS if (gitdir / n).exists()]
+    if busy:
+        raise Refused(f"{repo} has a git operation in progress ({', '.join(busy)})")
+    proc = subprocess.run(["git", "status", "--porcelain", "-z", "--untracked-files=no"], cwd=str(repo),
+                          capture_output=True, timeout=300)
+    if proc.returncode != 0:
+        raise subprocess.CalledProcessError(proc.returncode, ["git", "status"], proc.stdout, proc.stderr)
+    items = proc.stdout.decode("utf-8", "surrogateescape").split("\0")
+    out, i = set(), 0
+    while i < len(items):
+        e = items[i]
+        if len(e) > 3:
+            if e[:2] in _UNMERGED:
+                raise Refused(f"{repo} has an unmerged file: {e[3:]}")
+            out.add(e[3:])
+            if e[0] in "RC" or e[1] in "RC":
+                i += 1                  # the next item is the old name
+                if i < len(items) and items[i]:
+                    out.add(items[i])
+        i += 1
+    return out
+
+
+def _check_main(repo: Path, files: set[str] | None = None) -> str:
+    """The main checkout is on main and equal to origin/main, and no uncommitted
+    change touches `files` (the files the merge or revert changes). Unsaved work in
+    other files stays as it is: the fast forward leaves it alone, so it never needs
+    Rex. With `files` None, any uncommitted change refuses."""
     _git(repo, "fetch", "-q", "origin")
     if _git(repo, "rev-parse", "--abbrev-ref", "HEAD") != "main":
         raise Refused(f"{repo} is not on main")
-    if _git(repo, "status", "--porcelain", "--untracked-files=no"):
-        raise Refused(f"{repo} has uncommitted changes")
+    dirty = _dirty(repo)
+    clash = sorted(dirty if files is None else dirty & set(files))
+    if clash:
+        raise Refused(f"{repo} has uncommitted changes in files this changes: {', '.join(clash[:10])}")
     local, remote = _git(repo, "rev-parse", "main"), _git(repo, "rev-parse", "origin/main")
     if local != remote:
         raise Refused(f"{repo} main {local[:10]} is not origin/main {remote[:10]}")
@@ -153,7 +191,7 @@ def do_merge(cfg: Config, name: str, worktree: str, now: float) -> dict:
         raise Refused(f"branch {branch!r} is not an alertwatch/ branch")
     if _git(wt, "status", "--porcelain"):
         raise Refused(f"{wt} has uncommitted changes")
-    base = _check_main(repo)
+    base = _check_main(repo, set())     # the files are known below; checked again there
     head = _git(wt, "rev-parse", "HEAD")
     if head == base:
         raise Refused("the branch has nothing to merge")
@@ -187,7 +225,9 @@ def do_merge(cfg: Config, name: str, worktree: str, now: float) -> dict:
                        if u == f or f.startswith(u.rstrip("/") + "/") or u.startswith(f + "/")})
     if blocking:  # they would stop the local fast forward after the push
         raise Refused(f"untracked files in {repo} are in the way: {', '.join(blocking)}")
-    bad = denied(sorted(set(files) | touched), cfg.denied_paths)
+    changed = set(files) | touched
+    _check_main(repo, changed)
+    bad = denied(sorted(changed), cfg.denied_paths)
     if bad:
         raise Refused(f"the diff touches denied paths: {', '.join(bad)}")
     if _git(repo, "rev-list", "--merges", f"{base}..{head}"):
@@ -210,12 +250,14 @@ def do_merge(cfg: Config, name: str, worktree: str, now: float) -> dict:
     ledger.append_action(cfg.state_dir, action)
     try:
         _git(repo, "merge", "-q", "--ff-only", head)
-        landed = _check_main(repo) == head
+        landed = _check_main(repo, changed) == head
     except (subprocess.CalledProcessError, Refused):
         landed = False
     if not landed:
         raise PushedNotLocal(f"{head[:10]} is on origin/main, but {repo} did not move to it")
-    return {"status": "merged", **action}
+    # Unsaved work in other files stays, and a restarted writer runs it too: say so.
+    elsewhere = sorted(_dirty(repo) - changed)
+    return {"status": "merged", **action, "unsaved_elsewhere": elsewhere}
 
 
 def do_revert(cfg: Config, name: str, sha: str, now: float) -> dict:
@@ -234,7 +276,10 @@ def do_revert(cfg: Config, name: str, sha: str, now: float) -> dict:
     target = candidates[0]
     if target["to_sha"] in ledger.reverted(cfg.state_dir):
         raise Refused(f"{target['to_sha'][:10]} was already reverted")
-    before = _check_main(repo)
+    # The revert changes the files the merge changed; an old record without them
+    # needs a clean checkout.
+    files = set(target["files"]) if isinstance(target.get("files"), list) else None
+    before = _check_main(repo, files)
     intent_id = _intent_id()
     tmp = cfg.worktrees_dir / f"revert-{intent_id}"
     cfg.worktrees_dir.mkdir(parents=True, exist_ok=True)
@@ -260,12 +305,13 @@ def do_revert(cfg: Config, name: str, sha: str, now: float) -> dict:
         subprocess.run(["git", "worktree", "remove", "--force", str(tmp)], cwd=str(repo), capture_output=True)
     try:
         _git(repo, "merge", "-q", "--ff-only", after)
-        landed = _check_main(repo) == after
+        landed = _check_main(repo, files) == after
     except (subprocess.CalledProcessError, Refused):
         landed = False
     if not landed:
         raise PushedNotLocal(f"the revert {after[:10]} is on origin/main, but {repo} did not move to it")
-    return {"status": "reverted", **action}
+    return {"status": "reverted", **action,
+            "unsaved_elsewhere": sorted(_dirty(repo) - (files or set()))}
 
 
 def main(argv: list[str] | None = None, *, cfg: Config | None = None,

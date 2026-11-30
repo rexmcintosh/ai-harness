@@ -153,8 +153,9 @@ def started(cfg, bot_updates):
     return Bot(bot_updates)
 
 
-def add_ask(cfg, step="Set events 1-5 of meet 11850 back to MIXED.", run_id="r1", now=None):
-    return asks.add(cfg.state_dir, [{"ask": step, "about": "Coruche"}], run_id, now or time.time())[0]
+def add_ask(cfg, step="Set events 1-5 of meet 11850 back to MIXED.", run_id="r1", now=None, about=None):
+    # One open ask per topic: each step gets its own topic unless the test names one.
+    return asks.add(cfg.state_dir, [{"ask": step, "about": about or step[:40]}], run_id, now or time.time())[0]
 
 
 @pytest.mark.parametrize("text,want", [
@@ -227,8 +228,8 @@ def test_more_sends_the_details_of_an_ask_and_of_a_note(cfg):
 def test_list_shows_what_waits(cfg):
     a = add_ask(cfg)
     assert run(cfg, started(cfg, [msg(2, "list")])) == [
-        f"Waiting on you:\n{a['id']}  Set events 1-5 of meet 11850 back to MIXED.\n\n"
-        f"Reply: yes {a['id']}, no {a['id']}, or more {a['id']}."]
+        f"Waiting on you:\n{a['id']}  Set events 1-5 of meet 11850 back to MIXED.\n"
+        f"Reply yes {a['id']} or no {a['id']}. Reply more {a['id']} for details."]
 
 
 def rem(cfg, t, status="accepted"):
@@ -245,17 +246,17 @@ def test_reminder_timing_quiet_hours_and_expiry(cfg):
     a = add_ask(cfg, now=t0)
     assert rem(cfg, t0 + 3600) is None                    # not yet 2 h
     text = rem(cfg, t0 + 7200)
-    assert text.startswith("Waiting on you:\n" + a["id"])
+    assert text.startswith("Reminder.\nWaiting on you:\n" + a["id"])
     assert rem(cfg, t0 + 7200 + 3600) is None             # next one 6 h later
     assert rem(cfg, _lisbon(23)) is None                  # quiet hours, though due
-    assert rem(cfg, _lisbon(9) + 86400).startswith("Waiting on you:")
+    assert rem(cfg, _lisbon(9) + 86400).startswith("Reminder.\nWaiting on you:")
     closed = rem(cfg, t0 + cfg.ask_max_age_s + 3600 * 3)
     assert closed.endswith(f"Closed with no answer: {a['id']}.")
     assert asks.get(cfg.state_dir, a["id"])["status"] == "expired"
 
 
 def test_the_same_open_step_is_not_asked_again(cfg):
-    add_ask(cfg)
+    add_ask(cfg, about="Coruche")
     step = "Set events 1-5 of meet 11850 back to MIXED."
     assert asks.add(cfg.state_dir, [{"ask": step, "about": "Coruche"}], "r2", time.time()) == []
     assert len(asks.open_asks(cfg.state_dir)) == 1
@@ -296,7 +297,7 @@ def test_a_reminder_that_was_not_sent_is_tried_again(cfg):
     t0 = _lisbon(9)
     a = add_ask(cfg, now=t0)
     assert rem(cfg, t0 + 7200, "failed") is None
-    assert rem(cfg, t0 + 7260).startswith("Waiting on you:\n" + a["id"])
+    assert rem(cfg, t0 + 7260).startswith("Reminder.\nWaiting on you:\n" + a["id"])
 
 
 def test_each_ask_is_reminded_on_its_own_clock(cfg):

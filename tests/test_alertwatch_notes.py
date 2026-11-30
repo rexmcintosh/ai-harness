@@ -29,9 +29,10 @@ def test_note_is_a_short_headline_then_the_asks_with_ids():
                                      {"id": "A8", "step": "Merge the 9 Coruche stub swimmers."}]}
     assert notes.run_note(rec) == (
         "Coruche labels fixed\nStill waiting on events 13-16.\nSaw: a long story.\n\n"
+        "Waiting on you:\n"
         "A7  Set events 1-5 of meet 11850 back to MIXED.\n"
-        "A8  Merge the 9 Coruche stub swimmers.\n\n"
-        "Reply: yes A7, no A7, or more A7.")
+        "A8  Merge the 9 Coruche stub swimmers (database change).\n"
+        "Reply yes or no with the id, like yes A7. Reply more A7 for details.")
 
 
 def test_note_lines_are_capped():
@@ -41,16 +42,16 @@ def test_note_lines_are_capped():
     assert len(head) == 3 and all(len(l) <= notes.HEAD_LINE_MAX for l in head)
 
 
-def test_closed_asks_are_named_and_make_a_note():
+def test_closed_asks_make_a_note_but_are_not_listed():
     rec = record(quiet() | {"note": "Coruche event 4 came in"}) | {
         "asks_closed": [{"id": "A5", "status": "done"}, {"id": "A6", "status": "replaced"}]}
-    assert notes.run_note(rec).endswith("Closed: A5 (done), A6 (replaced).")
+    assert notes.run_note(rec) == "Coruche event 4 came in"
 
 
 def test_details_hold_the_story_and_the_resume_line():
     result = quiet() | {"note": "short", "details": "Saw: x. Did: y. Checked: z."}
-    text = notes.details_text(record(result), {"id": "A7", "step": "do the thing"})
-    assert text.startswith("A7  do the thing") and "Saw: x." in text
+    text = notes.details_text(record(result), {"id": "A7", "say": "Do it.", "step": "do the thing"})
+    assert text.startswith("A7  Do it.\nThe exact step: do the thing") and "Saw: x." in text
     assert text.endswith("claude --resume sess-1  (in ~/projects)")
 
 
@@ -167,4 +168,4 @@ def test_a_missing_bot_file_leaves_the_bot_choice_as_before(tmp_path, monkeypatc
 def test_a_note_shows_at_most_six_asks():
     rec = record(quiet() | {"note": "n"}) | {"asks": [{"id": f"A{i}", "step": "s"} for i in range(1, 10)]}
     text = notes.run_note(rec)
-    assert "A6  s" in text and "A7  s" not in text and "and 3 more: reply list." in text
+    assert "A6  s." in text and "A7  s." not in text and "and 3 more: reply list." in text

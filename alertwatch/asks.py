@@ -1,9 +1,15 @@
 """Asks: the steps alert-watch needs Rex for, each with a short id (A7).
 
-A run hands a step to Rex in `needs_rex`. The dispatcher gives each one the next
-id and keeps it here (<state>/asks.json), so Rex can answer from Telegram with
-"yes A7", "no A7" or "more A7" (alertwatch/telegram_in.py). "yes A7" sends exactly
-the stored step back as his "do it: <step>", so he approves only the words he read.
+A run hands a step to Rex in `needs_rex`: a plain line for him (`ask`) and the
+exact step for the run (`step`). The dispatcher gives each one the next id and
+keeps it here (<state>/asks.json), so Rex can answer from Telegram with "yes A7",
+"no A7" or "more A7" (alertwatch/telegram_in.py). Rex sees `A7  <plain line>`, with
+a tag for each kind of change the step makes (code change, restart, database
+change), and "more A7" shows the step itself. "yes A7" sends exactly the stored
+step back as his "do it: <step>".
+
+One open ask per topic (`about`): a new ask on a topic replaces the open one, so Rex
+never gets a chain of asks to answer in order.
 
 An ask's life: open -> approved (Rex said yes; a run is on it) -> done, or
 uncertain when that run failed (it may have done part of the step, so it is never
@@ -34,6 +40,7 @@ FILE = "asks.json"
 LOCK = "asks.lock"
 STEP_MAX = 300           # POLICY.md asks for 200; a longer step is refused, never cut
 ABOUT_MAX = 40
+SAY_MAX = 100
 KEEP_CLOSED_S = 30 * 86400
 LIST_MAX = 6
 ID_RE = re.compile(r"\bA(\d{1,6})\b", re.IGNORECASE)
@@ -72,11 +79,54 @@ def _clean(text, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
 
 
-def normalize(item) -> tuple[str, str] | None:
-    """(step, about) from one needs_rex item: {"ask", "about"} or an old plain line.
-    A "do it:" in the text is dropped: Rex's "yes" adds it back."""
+# Words that show the text is for a program, not for Rex: a branch or a path, a
+# file name, a run id or a commit.
+_CODE_RE = re.compile(r"~/|(?:^|\s)\.{0,2}/\S|\S*[_.-]\S*/\S+|\S+/\S*[_.-]|\b\w+\.(?:py|sh|toml|json|md|sql|pdf|ts|tsx|js|ya?ml|env|lock|log|txt"
+                      r"|csv|html|css)\b|\b\d{8}T\d{6}Z\S*"
+                      r"|\b(?:branch|commit|worktree|rebase|cron|pid)\b|\b(?:into|onto|to|on) main\b"
+                      r"|\bmain checkout\b"
+                      r"|\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b|`", re.IGNORECASE)
+# A tag for each kind of change: the run names them in `changes`, and these words
+# in the step add any it left out.
+_TAGS = (("code", "code change", re.compile(r"\b(?:branch|deploy|revert|commit)|\bmerge\b.*\bmain\b",
+                                           re.IGNORECASE)),
+         ("restart", "restart", re.compile(r"\brestart", re.IGNORECASE)),
+         ("database", "database change", re.compile(
+             r"\b(?:database|db|tables?|sql|merge_swimmer|fix_swimmer|backfill|stubs?"
+             r"|swimmers?|swimmer records?|licen[cs]es?)\b",
+             re.IGNORECASE)))
+
+
+def _raw_step(item) -> str:
     if isinstance(item, dict):
-        step, about = item.get("ask") or item.get("step") or "", item.get("about") or ""
+        return str(item.get("step") or item.get("ask") or "")
+    return str(item or "")
+
+
+def say_line(say: str, step: str, about: str, changes=()) -> str:
+    """The line Rex reads: the run's plain words, or a stand-in when they are
+    missing, too long or look like code, then a tag for each kind of change the
+    step makes (named in `changes`, or found in the step's words)."""
+    say = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", str(say or "")).split()).rstrip(".")
+    if not say or len(say) > SAY_MAX or _CODE_RE.search(say):
+        say = f"Approve the next {about} step" if about else "Approve the next step"
+    if changes is None:
+        changes = ["unknown"]           # the run did not say: never assume no change
+    if isinstance(changes, str):
+        changes = [changes]
+    named = {str(c).strip().lower() for c in changes} if isinstance(changes, (list, tuple)) else set()
+    tags = [tag for key, tag, rx in _TAGS if key in named or rx.search(step)]
+    if named - {key for key, _, _ in _TAGS}:
+        tags.append("other change")     # a kind we do not know: never dropped in silence
+    return f"{say} ({', '.join(tags)})." if tags else f"{say}."
+
+
+def normalize(item) -> tuple[str, str] | None:
+    """(step, about) from one needs_rex item: {"ask", "step", "about"}, the older
+    {"ask", "about"} (the ask is the step) or a plain line. A "do it:" in the text
+    is dropped: Rex's "yes" adds it back."""
+    if isinstance(item, dict):
+        step, about = _raw_step(item), item.get("about") or ""
     else:
         step, about = item, ""
     step = str(step or "")
@@ -93,8 +143,8 @@ def too_long(items: list) -> int:
     the exact words, so a step is never cut short."""
     n = 0
     for item in items or []:
-        raw = (item.get("ask") or item.get("step") or "") if isinstance(item, dict) else item
-        if normalize(item) is None and len(" ".join(str(raw or "").split())) > STEP_MAX:
+        raw = _raw_step(item)
+        if normalize(item) is None and len(" ".join(raw.split())) > STEP_MAX:
             n += 1
     return n
 
@@ -104,9 +154,21 @@ def find(data: dict, aid: str) -> dict | None:
     return next((a for a in data["asks"] if a.get("id") == aid), None)
 
 
+def _topic_key(about) -> str:
+    """The topic as one key: the whole `about` (not the 40 characters shown), any
+    case and spacing."""
+    return " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", str(about or "")).split()).casefold()
+
+
+def _same_topic(a: dict, topic: str) -> bool:
+    return bool(topic) and (a.get("topic") or _topic_key(a.get("about"))) == topic
+
+
 def add(state: Path, items: list, run_id: str, now: float) -> list[dict]:
     """New asks from a run's needs_rex, each with the next id. A step that is
-    already open with the same words and topic is not added again (and not shown again)."""
+    already open with the same words and topic is not added again (and not shown
+    again). A new ask replaces the open ask on its topic, so one topic has one open
+    ask; an approved ask is left to its own run."""
     made = []
     with locked(state) as data:
         for item in items:
@@ -114,17 +176,31 @@ def add(state: Path, items: list, run_id: str, now: float) -> list[dict]:
             if not norm:
                 continue
             step, about = norm
+            topic = _topic_key(item.get("about") if isinstance(item, dict) else "")
             same = next((a for a in data["asks"] if a.get("status") in (OPEN, APPROVED)
-                         and a.get("step") == step and a.get("about", "") == about), None)
+                         and a.get("step") == step
+                         and (a.get("topic") or _topic_key(a.get("about"))) == topic), None)
             if same:
                 continue
-            ask = {"id": f"A{int(data['next'])}", "step": step, "about": about, "run_id": run_id,
-                   "created_at": now, "status": OPEN, "reminders": 0, "last_reminded_at": None}
+            # The new ask is whole before the old one changes (the file is saved only
+            # when the block ends without an error).
+            plain = item.get("ask") if isinstance(item, dict) and item.get("step") else step
+            # A new-style ask (with a step) must name its changes; an old one has none.
+            changes = (item.get("changes") if "changes" in item else (None if item.get("step") else ())) \
+                if isinstance(item, dict) else ()
+            say = say_line(plain, step, about, changes)
+            ask = {"id": f"A{int(data['next'])}", "say": say, "step": step, "about": about,
+                   "topic": topic, "run_id": run_id, "created_at": now, "status": OPEN,
+                   "reminders": 0, "last_reminded_at": None}
+            for old in data["asks"]:
+                if old.get("status") == OPEN and _same_topic(old, topic):
+                    old.update(status="replaced", closed_at=now, closed_by=run_id, why="replaced",
+                               replaced_by=ask["id"])
             data["next"] = int(data["next"]) + 1
             data["asks"].append(ask)
             made.append(ask)
         _prune(data, now)
-    return [dict(a) for a in made]
+    return [dict(a) for a in made if a["status"] == OPEN]
 
 
 def close(state: Path, closes: list, run_id: str, now: float) -> list[dict]:
@@ -189,14 +265,52 @@ def finish(state: Path, ids: list[str], ok: bool, run_id: str, now: float) -> li
     return out
 
 
-def reopen(state: Path, ids: list[str], now: float) -> None:
+def reopen(state: Path, ids: list[str], now: float) -> list[str]:
     """An approved ask whose run ended ok but did not do the step: open again, so
-    Rex can answer it once more (the run's note says why)."""
+    Rex can answer it once more (the run's note says why). When that run asked a
+    new step on the same topic, the new ask takes its place: replaced, not open.
+    Returns the ids opened again."""
+    out = []
     with locked(state) as data:
         for aid in ids:
             ask = find(data, aid)
-            if ask and ask.get("status") == APPROVED:
+            if not ask or ask.get("status") != APPROVED:
+                continue
+            topic = ask.get("topic") or _topic_key(ask.get("about"))
+            newer = next((a for a in data["asks"] if a is not ask and a.get("status") == OPEN
+                          and _same_topic(a, topic)), None)
+            if newer:
+                ask.update(status="replaced", closed_at=now, why="replaced", replaced_by=newer["id"])
+            else:
                 ask.update(status=OPEN, approved_at=None, approved_by=None, last_reminded_at=now)
+                out.append(ask["id"])
+    return out
+
+
+def shown(state: Path, text: str, now: float) -> None:
+    """Rex was just sent `text`: the open asks it names wait a full reminder
+    interval from now, so a reminder never follows a message that named them."""
+    ids = {f"A{int(n)}" for n in ID_RE.findall(text or "")}
+    if not ids:
+        return
+    with locked(state) as data:
+        for a in data["asks"]:
+            if a.get("id") in ids and a.get("status") == OPEN:
+                a["last_reminded_at"] = now
+
+
+def kept_for_note(state: Path, ids: list[str]) -> list[dict]:
+    """The asks of a yes-run that did not do the step and that will be open again
+    (no new ask on the same topic replaces them): the note shows them again."""
+    data = load(state)
+    out = []
+    for aid in ids:
+        ask = find(data, aid)
+        topic = (ask.get("topic") or _topic_key(ask.get("about"))) if ask else ""
+        if ask and not any(a is not ask and a.get("status") == OPEN and
+                           _same_topic(a, topic) for a in data["asks"]):
+            out.append(dict(ask))
+    return out
 
 
 def drop_run(state: Path, run_id: str, now: float) -> list[str]:
@@ -211,7 +325,7 @@ def drop_run(state: Path, run_id: str, now: float) -> list[str]:
                 out.append(a["id"])
             elif a.get("closed_by") == run_id and a.get("status") in ("done", "replaced", "closed") \
                     and a.get("why") in CLOSE_WHY:
-                a.update(status=OPEN, closed_at=None, closed_by=None, why=None)
+                a.update(status=OPEN, closed_at=None, closed_by=None, why=None, replaced_by=None)
     return out
 
 
@@ -225,6 +339,8 @@ def open_asks(state: Path) -> list[dict]:
 
 
 def state_words(ask: dict) -> str:
+    if ask.get("status") == "replaced" and ask.get("replaced_by"):
+        return f"{ask['replaced_by']} replaced it"
     return {"approved": "you said yes; a run is on it", "done": "done",
             "declined": "you said no", "replaced": "a newer ask replaced it",
             "closed": "no longer needed", "expired": "closed with no answer",
@@ -232,8 +348,32 @@ def state_words(ask: dict) -> str:
                 str(ask.get("status")), str(ask.get("status")))
 
 
+def say(ask: dict) -> str:
+    """Rex's line for an ask (an ask saved before plain lines gets one now)."""
+    step = str(ask.get("step") or "")
+    return ask.get("say") or say_line(step, step, str(ask.get("about") or ""))
+
+
 def line(ask: dict) -> str:
-    return f"{ask['id']}  {ask['step']}"
+    return f"{ask['id']}  {say(ask)}"
+
+
+def waiting_block(waiting: list[dict], more: int = 0) -> list[str]:
+    """"Waiting on you:", one line per ask, and how to answer. Every note, list
+    and reminder shows asks this same way."""
+    if not waiting:
+        return []
+    out = ["Waiting on you:", *[line(a) for a in waiting]]
+    if more:
+        out.append(f"and {more} more: reply list.")
+    return out + [reply_line([a["id"] for a in waiting])]
+
+
+def reply_line(ids: list[str]) -> str:
+    if len(ids) == 1:
+        return f"Reply yes {ids[0]} or no {ids[0]}. Reply more {ids[0]} for details."
+    return (f"Reply yes or no with the id, like yes {ids[0]}. "
+            f"Reply more {ids[0]} for details.")
 
 
 def list_text(state: Path) -> str:
@@ -242,19 +382,10 @@ def list_text(state: Path) -> str:
         return "Nothing is waiting on you."
     waiting = [a for a in asks if a["status"] == OPEN]
     running = [a for a in asks if a["status"] == APPROVED]
-    out = []
-    if waiting:
-        out += ["Waiting on you:", *[line(a) for a in waiting[:LIST_MAX]]]
-        if len(waiting) > LIST_MAX:
-            out.append(f"and {len(waiting) - LIST_MAX} more.")
-        out += ["", _reply_line(waiting[0]["id"])]
+    out = waiting_block(waiting[:LIST_MAX], max(0, len(waiting) - LIST_MAX))
     if running:
-        out += ([""] if out else []) + ["Running now: " + ", ".join(a["id"] for a in running) + "."]
+        out += ([""] if out else []) + ["Working on it now: " + ", ".join(a["id"] for a in running) + "."]
     return "\n".join(out).strip()
-
-
-def _reply_line(aid: str) -> str:
-    return f"Reply: yes {aid}, no {aid}, or more {aid}."
 
 
 def quiet(cfg, now: float) -> bool:
@@ -326,7 +457,7 @@ def _reminder_text(due: list[dict], told: list[dict]) -> str | None:
         return None
     out = []
     if due:
-        out += ["Waiting on you:", *[line(a) for a in due], "", _reply_line(due[0]["id"])]
+        out += ["Reminder.", *waiting_block(due)]
     groups = (("expired", "Closed with no answer: {ids}."),
               ("restarted", "{ids} never started because alert-watch was down. "
                             "Reply yes {first} if you still want it."),

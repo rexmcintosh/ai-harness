@@ -87,14 +87,30 @@ The run always answers with a note. State: `telegram-in.json` (the update offset
 ### Short notes, asks and reminders (2026-11-29)
 
 A note is at most 3 short lines (`note`); the whole story is the run's `details`.
-Each step a run needs from Rex is an ask (`needs_rex` item `{"ask", "about"}`): the
-dispatcher gives it the next id and the note shows `A7  <step>`. State:
-`asks.json` under `asks.lock` (`alertwatch/asks.py`). Rex's short replies are
-answered by `telegram_in.py` itself, with no run:
+Each decision a run needs from Rex is an ask (`needs_rex` item `{"ask", "step",
+"about", "changes"}`): the dispatcher gives it the next id. Rex reads the plain line
+(`ask`) with a tag for each kind of change (`code change`, `restart`, `database
+change`, from `changes` and from words in the step); `more A7` shows the exact
+step. A plain line that looks like code (a branch, path, file or run name, a
+commit id, over 100 characters) is replaced with "Approve the next <about> step".
+Notes, `list` and reminders all show asks the same way:
+
+```
+Waiting on you:
+A2  Put the Coruche gender fix live (code change).
+Reply yes A2 or no A2. Reply more A2 for details.
+```
+
+One open ask per topic (`about`): a new ask on a topic replaces the open one
+(`replaced`, with `replaced_by`), so Rex never gets a chain to answer in order.
+Closed asks are not listed in notes. State: `asks.json` under `asks.lock`
+(`alertwatch/asks.py`). Rex's short replies are answered by `telegram_in.py`
+itself, with no run (one message may hold several: `yes A1 and yes A2`,
+`yes A1, no A2`):
 
 | Reply | What happens |
 |---|---|
-| `yes A7` (or `yes` in reply to a note with one ask; to a note with no ask, a plain `yes` goes to a run) | The stored step goes to the inbox as his `do it: <step>`, with `ask_id`; the ask is `approved`. After that run: `done` (verdict `fixed` or `live_step`), `open` again if the run ended without doing it, or `uncertain` if it failed (it may have done part of the step, so it is not offered again). A yes still waiting after 48 h (alert-watch was down) is taken back and the ask is open again. |
+| `yes A7` (or `yes` in reply to a note with one ask; to a note with no ask, a plain `yes` goes to a run) | The stored step goes to the inbox as his `do it: <step>`, with `ask_id`; the ask is `approved`. After that run: `done` (verdict `fixed` or `live_step`), `open` again if the run ended without doing it (or `replaced` when that run asked a new step on the same topic), or `uncertain` if it failed (it may have done part of the step, so it is not offered again). A yes still waiting after 48 h (alert-watch was down) is taken back and the ask is open again. |
 | `no A7` | The ask is closed (`declined`). |
 | `more A7`, or `more` in reply to a note | The ask, the run's note and `details`, and its `claude --resume` line. |
 | `list` | What waits on him. |
@@ -103,8 +119,14 @@ answered by `telegram_in.py` itself, with no run:
 Any other text is an instruction for a run, as before. A run sees the open asks in
 its prompt and closes the ones it finished or replaced (`closes`). Each open ask is
 reminded on its own clock, and only once the message was sent: first after `ask_remind_first_s` (2 h), then every
-`ask_remind_every_s` (6 h), never in `quiet_hours` (22:00 to 08:00 Lisbon). An ask
-with no answer closes after `ask_max_age_s` (48 h).
+`ask_remind_every_s` (6 h), never in `quiet_hours` (22:00 to 08:00 Lisbon). Any
+message the bot sends that names an open ask (a note, a reply, `list`) restarts
+that ask's clock. An ask with no answer closes after `ask_max_age_s` (48 h).
+
+The merge helper refuses only unsaved changes in the files the merge (or revert)
+changes; unsaved work in other files of the main checkout stays as it is, so it
+never turns into a chore for Rex. The merge output names those files
+(`unsaved_elsewhere`): a restarted writer runs them too, so the run reports them.
 
 The meet monitor sends Rex one line per alert (`watchdog/expect_alerts.py`
 `render_short`); `tg-send` keeps the full alert for alert-watch through
