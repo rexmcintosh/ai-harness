@@ -29,7 +29,22 @@ only; see [MESH-ONLY-LOCKDOWN.md](MESH-ONLY-LOCKDOWN.md)).
     the VM cannot start work on the MacBook. On-screen jobs on the MacBook need
     `t3 environment link` first.
   - T3's CLI can drive threads: `t3 thread list|start|send|show`.
-  - Chief of Staff thread: not started yet.
+  - **Chief of Staff thread** (since 2026-12-01; replaces the OpenBot plan): the
+    thread "Chief of Staff" in the T3 project "Bebop HQ" (root `/home/dev`), Claude
+    Opus, full access. Two T3 scheduled tasks post into it at 08:00 and 18:00
+    Lisbon, each in a fresh session. Its memory is files, not chat:
+    `~/projects/hq/chief-of-staff/BRIEF.md` (standing orders and authority),
+    `~/projects/hq/now.md` and `log.md`. Each run starts with
+    `python3 ~/projects/hq/chief-of-staff/snapshot.py` (local state, read-only),
+    then T3 threads, Gmail and Calendar through its own tools. It may read, draft,
+    update now.md and the backlog, and start up to 2 worker threads per run (4
+    open at most). Sends, calendar changes, merges, public or paid actions wait
+    for Rex; money moves never. No Telegram, webhook or MacBook link yet.
+    T3 reports the next runs as 08:00Z and 18:00Z. Lisbon is UTC+0 in winter, so
+    they match now; after the clocks change on 2027-03-28, check whether they
+    move to 09:00 and 19:00 Lisbon (if so, set the times to 07:00 and 17:00).
+    Task ids end in `cos-morning-setup-2026-12-01` and `cos-evening-setup-2026-12-01`
+    (`list_scheduled_tasks` in the Bebop HQ project).
 - **Claude desktop app** (MacBook): each sidebar chat runs a CLI program on the VM
   (`~/.claude/remote/ccd-cli/<version>`, parent `~/.claude/remote/srv/.../server`).
   Programs idle for 24 h are stopped nightly by `idle-chats`
@@ -126,6 +141,7 @@ only; see [MESH-ONLY-LOCKDOWN.md](MESH-ONLY-LOCKDOWN.md)).
 
 ## Pending decisions (2026-11-26)
 
-- OpenBot: on hold. Rex may skip the always-on bot and use a T3 Chief of Staff
-  thread instead, with on-screen jobs on the MacBook.
+- OpenBot: dropped 2026-12-01. Rex chose the T3 Chief of Staff thread instead
+  (see "How Rex works"). On-screen jobs on the MacBook would need a linked
+  environment first; not set up.
 - Restart window: after the current build posts its merge recommendation.
