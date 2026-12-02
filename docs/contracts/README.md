@@ -95,9 +95,11 @@ These run outside the VM, so the VM's crontab does not show them.
 | GitHub Actions, `rexmcintosh/swimtrack` "Editorial Scan" | daily 06:00 UTC (GitHub often starts it late) | Editorial engine scan; **spends Venice credit every day**; opens a review issue; publishes nothing | `swimtrack/.github/workflows/editorial-scan.yml` |
 | GitHub Actions, `rexmcintosh/swimtrack-website` "Season watch" | daily 06:17 UTC | Reads the season database so the free Supabase project does not pause; a failed run emails the workflow's creator | `swimtrack-website/.github/workflows/season-watch.yml` |
 
-The Worker schedules are read from each repo's `wrangler.jsonc`; the deployed
-Workers were not checked. Both GitHub workflows are `active` and their last
-scheduled runs succeeded (checked 2026-12-02 with `gh run list`).
+The deployed Worker schedules match each repo's `wrangler.jsonc` (checked
+2026-12-02 through the Cloudflare API, `workers/scripts/<name>/schedules`). Both
+GitHub workflows are `active` and their last scheduled runs succeeded (checked
+2026-12-02 with `gh run list`). The VM watchdog checks the `bebop-uptime`
+Worker's `/status` (`watchdog/triage.py`), so the outside alarm is watched too.
 
 ## Stopped jobs still in the crontab
 
@@ -154,9 +156,11 @@ Any line or task not in a table above is a new or changed job and needs a row he
 | Gap | Evidence | What would close it |
 |---|---|---|
 | The Books That Made Me monthly catalogue fails, and nobody was told. | Failed 2026-11-05; found 2026-12-02. Its guard needs the primary checkout on a clean `main`, and the checkout is on `codex/audit-followups` with an untracked `work/`. | Rex decides: put the checkout back on `main` before 2026-12-05, or have the job build from its own worktree (as the ads pull does). |
-| Several active jobs have no failure alert. | The btmm catalogue, the ads pull, `delegate-hook-off`, a USNA watch crash, and the MeetTrack announcements and folder finder. Each failure shows only in its own log or journal. | Add these to the watchdog's checks, or accept the risk per job. |
+| Two jobs write to production with no failure alert. | The btmm catalogue uploads to Cloudflare D1 and R2. The ads pull pushes a commit to `romance-empire` `main` on its own (exit codes 2, 3 and 4 alert nobody). | Add both to the watchdog's checks: the btmm service result, and the ads pull's last `pushed` or `no data changes` line. |
+| Other active jobs have no failure alert. | `delegate-hook-off`, a USNA watch crash, and the MeetTrack announcements and folder finder. Each failure shows only in its own log. A job under `flock -n` also skips silently while the previous run still holds the lock; only the MeetTrack discover and coverage jobs have an age check that would catch repeated skips. | Add age checks to the watchdog, or accept the risk per job. |
+| Two active job scripts are not in any repo. | `~/.local/bin/delegate-hook-off` and `~/.local/bin/ads-pull-daily`. (The other `~/.local/bin` entrypoints are copies of repo files or pipx installs from this repo: `bebop-uptime-ping` = `setup/uptime-worker/vm-ping.sh`, `idle-chats` = `setup/idle-chats/idle_chats.py`, `diem` and `session-gc` from pipx.) The off-site backup keeps a copy. | Move both scripts into a repo with an install step. |
 | The watchdog's Jev shadow still reads logs of stopped jobs. | `watchdog/monitors.toml` `[[jev_shadow.logs]]` lists the security sweep, backlog runner, Romance ops tick and compose, engage scanner and both Swimtrack engine logs. All seven jobs are stopped. | Remove those entries from `monitors.toml` (a code change). |
-| The parent digest hour may not be what Rex wants. | The crontab comment said "9am ET"; 13:00 Lisbon is 08:00 ET most of the year. | Rex confirms the hour. The comment now states the real time. |
+| The parent digest hour may not be what Rex wants. | Until 2026-12-02 the crontab comment said "9am ET". The job runs at 13:00 Lisbon, which is 08:00 ET most of the year (09:00 for about three weeks). The comment now states the real time. | Rex confirms the hour. |
 | A disabled timer stays on disk. | `attain-work-queue.timer` and its service unit in `~/.config/systemd/user/`, and the release under `~/.local/share/attain-work-queue/`. | Rex decides whether to remove the units and the release. |
 | A GitHub workflow spends Venice credit daily. | `swimtrack` "Editorial Scan" runs every day and calls Venice. | Rex confirms it should keep running. |
 | Cron entries do not point to these contracts. | Crontab commands call the entrypoints directly. | Add pointers only in an approved crontab edit. |

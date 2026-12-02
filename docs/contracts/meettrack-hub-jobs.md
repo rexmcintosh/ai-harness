@@ -1,6 +1,6 @@
 # MeetTrack hub jobs: announcements, folder finder, coverage check
 
-> **Status 2026-12-02:** **Active.** Three cron lines. Times are Lisbon local time (the VM's clock is `Europe/Lisbon`; Debian cron ignores `CRON_TZ`). The crontab and script comments that say "UTC" date from the old UTC host.
+> **Status 2026-12-02:** **Active.** Three cron lines. Times are Lisbon local time (the VM's clock is `Europe/Lisbon`; Debian cron ignores `CRON_TZ`). The crontab comments were corrected to Lisbon time on 2026-12-02; the log lines print UTC times (`+00:00`).
 
 **Contract:** v1.0 · **Date:** 2026-12-02 · **Repo:** `~/projects/splash_poller` (GitHub `rexmcintosh/swimtrack-splash-poller`) · **Related:** [meettrack-supply-engine.md](meettrack-supply-engine.md) (discover, supervise, ingest)
 
