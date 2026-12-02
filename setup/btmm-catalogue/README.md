@@ -39,6 +39,14 @@ lock; an upload waits up to 30 min, then records a failure. The wrapper refuses
 to start an upload when it cannot write `last-run.json`. A clone left half-made by
 a killed run is removed and made again.
 
-The build itself needs at least 25 GiB of free disk (the script checks).
+A failed state stays until the next good run, and the watchdog repeats a standing
+crit every 6 hours. To clear it, fix the cause and run the job again:
+`systemctl --user start btmm-catalogue.service`. alert-watch has no rerun entry
+for this job, so it never starts an upload by itself.
+
+The build itself needs at least 25 GiB of free disk (the script checks). It
+downloads its data dumps (about 17 GB) into `~/btmm-work`; `watchdog.cleanup`
+never touches that folder. The first full build from the clone is due on
+2026-12-05; before that only `--check` and the pipeline's start-up were tested.
 
 Contract: [docs/contracts/btmm-catalogue.md](../../docs/contracts/btmm-catalogue.md).

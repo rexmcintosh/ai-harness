@@ -1,6 +1,6 @@
 # Books That Made Me monthly catalogue
 
-> **Status 2026-12-02:** **Enabled; fixed.** The 2026-11-05 run failed ("Production upload requires a clean checkout of main") because the primary checkout was on a feature branch. Since 2026-12-02 the job runs from its own clone (`setup/btmm-catalogue/`), and the watchdog checks each run. `btmm-catalogue-run --check` passed under systemd on 2026-12-02. Next run: 2026-12-05 04:00 UTC.
+> **Status 2026-12-02:** **Enabled; fix installed, full build untested until 2026-12-05.** The 2026-11-05 run failed ("Production upload requires a clean checkout of main") because the primary checkout was on a feature branch. Since 2026-12-02 the job runs from its own clone (`setup/btmm-catalogue/`), and the watchdog checks each run. `btmm-catalogue-run --check` passed under systemd on 2026-12-02. Next run: 2026-12-05 04:00 UTC.
 
 **Contract:** v1.0 · **Date:** 2026-12-02 · **Trigger:** user timer `btmm-catalogue.timer`, `OnCalendar=*-*-05 04:00:00 UTC`, `Persistent=true` · **Service:** `btmm-catalogue.service` (oneshot, 12 h limit) · **Entrypoint:** `~/.local/bin/btmm-catalogue-run --upload` (source `setup/btmm-catalogue/run.sh`) → `scripts/monthly-catalogue.py --upload` in the clone `~/.local/state/btmm-catalogue/repo` · **State:** `~/.local/state/btmm-catalogue/last-run.json` and `last-run.log`; the script's build log under `~/btmm-work/logs/`
 
