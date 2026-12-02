@@ -1,6 +1,6 @@
 # DIEM checkpoint drain
 
-> **Status 2026-12-02:** **Active.** The VM's clock is `Europe/Lisbon`, not UTC. Each checkpoint has two cron lines (both possible local hours) and a `date -u` guard, so it still runs at 08:00, 21:00, 23:00 and 23:40 UTC all year. Where the text below says the host confirms UTC scheduling, that is out of date.
+> **Status 2026-12-02:** **Active.** The VM's clock is `Europe/Lisbon`, not UTC. Each checkpoint's cron line fires at both possible local hours, and a `date -u` guard lets only one through, so it still runs at 08:00, 21:00, 23:00 and 23:40 UTC all year. Where the text below says the host confirms UTC scheduling, that is out of date.
 
 **Contract:** v1.0 · **Date:** 2026-09-05 · **Observed command:** `diem drain --checkpoint`
 

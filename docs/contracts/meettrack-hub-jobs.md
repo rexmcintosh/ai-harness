@@ -27,8 +27,10 @@
   sends a third message for a meet. It also reports once when it cannot see
   (missing or stale calendar, an organiser not read for 2 days).
 
-All three write to the MeetTrack Supabase database. None of them deploys, merges
-or sends anything except the coverage check's Telegram alerts.
+Announcements and the folder finder write to the MeetTrack Supabase database.
+The coverage check only reads it (`db.select`) and writes its own state file,
+`splash_poller/logs/coverage_alerts.json`. None of them deploys, merges or sends
+anything except the coverage check's Telegram alerts.
 
 **Secrets, names only:** `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (database);
 the MeetTrack bot token file named by `MEETTRACK_TG_ENV` /

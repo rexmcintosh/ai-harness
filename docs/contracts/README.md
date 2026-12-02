@@ -95,8 +95,9 @@ These run outside the VM, so the VM's crontab does not show them.
 | GitHub Actions, `rexmcintosh/swimtrack` "Editorial Scan" | daily 06:00 UTC (GitHub often starts it late) | Editorial engine scan; **spends Venice credit every day**; opens a review issue; publishes nothing | `swimtrack/.github/workflows/editorial-scan.yml` |
 | GitHub Actions, `rexmcintosh/swimtrack-website` "Season watch" | daily 06:17 UTC | Reads the season database so the free Supabase project does not pause; a failed run emails the workflow's creator | `swimtrack-website/.github/workflows/season-watch.yml` |
 
-The deployed Worker schedules match each repo's `wrangler.jsonc` (checked
-2026-12-02 through the Cloudflare API, `workers/scripts/<name>/schedules`). Both
+The deployed Worker schedules match each repo's `wrangler.jsonc`. All 17 Workers
+in the Cloudflare account were checked on 2026-12-02 through the API
+(`workers/scripts/<name>/schedules`); only these three have crons. Both
 GitHub workflows are `active` and their last scheduled runs succeeded (checked
 2026-12-02 with `gh run list`). The VM watchdog checks the `bebop-uptime`
 Worker's `/status` (`watchdog/triage.py`), so the outside alarm is watched too.
@@ -151,13 +152,37 @@ For the other machines: `ssh bebop_admin@mini 'ls ~/Library/LaunchAgents'`,
 over the repos' GitHub workflow folders.
 Any line or task not in a table above is a new or changed job and needs a row here.
 
+## Who notices a failure (checked 2026-12-02)
+
+- **The watchdog checks it** (`watchdog/run.py`, `watchdog/triage.py`): MeetTrack
+  supervise, ingest, discover and coverage logs (discover and coverage also by
+  age), the off-site backup, disk, services, the Mac mini guard, the `bebop-uptime`
+  Worker, alert-watch, leftover processes. The weekly Monday line repeats these.
+- **The job alerts by itself:** alert-watch (failure note; pauses after 3 failures),
+  the expect monitor, the coverage check, the Ultimate Portugal refresh slot (mail
+  on every non-idle exit), the DIEM drain (Telegram, but a failed send is ignored),
+  the finance backup (`FINANCE_BACKUP_TG_CHAT_ID` is set), heal and the four fixers
+  (Telegram through `watchdog/fixkit.py`), the USNA watch (fetch failures after 3
+  days only), the two GitHub workflows (GitHub's failed-run email).
+- **Nobody is told; the log or journal only:** the btmm catalogue, the ads pull,
+  the Attain Prep feedback sync, parent digest and Bento sync, the Ultimate
+  Portugal morning, poller and SEO slots, rent verification, the MeetTrack
+  announcements and folder finder, session-gc, the preamble reapply,
+  `delegate-hook-off`, the Claude to Codex mirror, idle-chats.
+
+## Not checked
+
+This index does not cover: the MacBook, claude.ai cloud scheduled tasks, Supabase
+`pg_cron` jobs, Home Assistant automations, and GitHub repos that are not cloned
+on the VM.
+
 ## Open gaps
 
 | Gap | Evidence | What would close it |
 |---|---|---|
 | The Books That Made Me monthly catalogue fails, and nobody was told. | Failed 2026-11-05; found 2026-12-02. Its guard needs the primary checkout on a clean `main`, and the checkout is on `codex/audit-followups` with an untracked `work/`. | Rex decides: put the checkout back on `main` before 2026-12-05, or have the job build from its own worktree (as the ads pull does). |
-| Two jobs write to production with no failure alert. | The btmm catalogue uploads to Cloudflare D1 and R2. The ads pull pushes a commit to `romance-empire` `main` on its own (exit codes 2, 3 and 4 alert nobody). | Add both to the watchdog's checks: the btmm service result, and the ads pull's last `pushed` or `no data changes` line. |
-| Other active jobs have no failure alert. | `delegate-hook-off`, a USNA watch crash, and the MeetTrack announcements and folder finder. Each failure shows only in its own log. A job under `flock -n` also skips silently while the previous run still holds the lock; only the MeetTrack discover and coverage jobs have an age check that would catch repeated skips. | Add age checks to the watchdog, or accept the risk per job. |
+| Jobs that write to production or send to people fail silently. | See "Who notices a failure" below: the btmm catalogue (D1 and R2 upload), the ads pull (push to `romance-empire` `main`), the Attain Prep feedback sync (push to the backlog repo), parent digest and Bento sync (email to families), and the Ultimate Portugal morning, poller and SEO slots all log only. | Add a watchdog check per job (last good run and its age), starting with the btmm catalogue and the ads pull. |
+| Most other jobs fail silently too. | Same list below. A job under `flock -n` also skips without a word while the previous run holds the lock; only the MeetTrack discover and coverage jobs have an age check that catches repeated skips. | Add age checks, or accept the risk per job. |
 | Two active job scripts are not in any repo. | `~/.local/bin/delegate-hook-off` and `~/.local/bin/ads-pull-daily`. (The other `~/.local/bin` entrypoints are copies of repo files or pipx installs from this repo: `bebop-uptime-ping` = `setup/uptime-worker/vm-ping.sh`, `idle-chats` = `setup/idle-chats/idle_chats.py`, `diem` and `session-gc` from pipx.) The off-site backup keeps a copy. | Move both scripts into a repo with an install step. |
 | The watchdog's Jev shadow still reads logs of stopped jobs. | `watchdog/monitors.toml` `[[jev_shadow.logs]]` lists the security sweep, backlog runner, Romance ops tick and compose, engage scanner and both Swimtrack engine logs. All seven jobs are stopped. | Remove those entries from `monitors.toml` (a code change). |
 | The parent digest hour may not be what Rex wants. | Until 2026-12-02 the crontab comment said "9am ET". The job runs at 13:00 Lisbon, which is 08:00 ET most of the year (09:00 for about three weeks). The comment now states the real time. | Rex confirms the hour. |

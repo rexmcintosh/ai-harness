@@ -23,8 +23,9 @@ primary checkout and never changes code.
 ## Success and evidence
 
 A log line `pushed <sha>` (new data) or `no data changes`. Checked 2026-12-02:
-the last run on 2026-12-01 logged `pushed 2c90679e` after one GitHub push error
-(`Internal Server Error`) and a retry.
+the last run on 2026-12-01 (pull 15:15 to 15:56) logged `pushed 2c90679e` after
+one rejected push (non-fast-forward) and a rebase. Older runs in the log also show
+a GitHub `Internal Server Error` on push.
 
 ## Failure, escalation, and gaps
 
