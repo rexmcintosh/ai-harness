@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Source: ~/projects/ai-harness/setup/job-scripts/ (install.sh copies it to ~/.local/bin). Edit it there.
+# Keep the Delegate plugin's UserPromptSubmit nudge off after plugin updates (Rex, 2026-10-10 cleanup audit).
+set -euo pipefail
+for h in /home/dev/.claude/plugins/cache/authority-hacker-plugins/delegate/*/hooks/hooks.json; do
+  [ -f "$h" ] || continue
+  python3 - "$h" <<'PY'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); hooks=d.get('hooks',d)
+if hooks.get('UserPromptSubmit'):
+    hooks['UserPromptSubmit']=[]; json.dump(d,open(p,'w'),indent=2); print('cleared',p)
+PY
+done

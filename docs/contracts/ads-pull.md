@@ -2,7 +2,7 @@
 
 > **Status 2026-12-02:** **Active**, 15:15 Lisbon time, one cron line under `flock`.
 
-**Contract:** v1.0 · **Date:** 2026-12-02 · **Entrypoint:** `~/.local/bin/ads-pull-daily` (bash, not in any repo) → `romance-empire/src/social/ads_pull.py --dry-run` · **Log:** `~/.local/state/ads-pull.log` · **Worktree:** `~/.local/state/ads-pull/worktree` (detached, owned by this job)
+**Contract:** v1.0 · **Date:** 2026-12-02 · **Entrypoint:** `~/.local/bin/ads-pull-daily` (source `setup/job-scripts/ads-pull-daily` since 2026-12-02) → `romance-empire/src/social/ads_pull.py --dry-run` · **Log:** `~/.local/state/ads-pull.log` · **Worktree:** `~/.local/state/ads-pull/worktree` (detached, owned by this job)
 
 ## Purpose and authority
 
@@ -30,7 +30,11 @@ a GitHub `Internal Server Error` on push.
 ## Failure, escalation, and gaps
 
 - Exit codes: 2 for an unexpected change outside the data paths, 3 for a failed
-  rebase, 4 for a push that failed 3 times. None of them alerts anyone; the
-  failure shows only in the log.
-- The watchdog does not check this job.
-- The script lives only in `~/.local/bin`, outside version control.
+  rebase, 4 for a push that failed 3 times.
+- Since 2026-12-02 the watchdog reads the log (`check_ads_pull`): a failure line
+  or a run with no end line after 2 h is crit; no good run for 27 h is warn.
+- The commit e-mail comes from `git config user.email` (the repo copy is public),
+  checked only when there is something to commit.
+- The script takes its own lock (`~/.local/state/ads-pull/run.lock`). A second
+  copy logs `skipped: another ads pull is running` and exits 0. "pull start" is
+  logged before the fetch, so a failed setup counts as a failed run.

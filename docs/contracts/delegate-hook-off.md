@@ -2,7 +2,7 @@
 
 > **Status 2026-12-02:** **Active**, Monday 07:35 Lisbon time, one cron line.
 
-**Contract:** v1.0 · **Date:** 2026-12-02 · **Entrypoint:** `~/.local/bin/delegate-hook-off` (bash, not in any repo) · **Log:** `~/projects/.session-gc/preamble-reapply.log` (shared with the preamble reapply)
+**Contract:** v1.0 · **Date:** 2026-12-02 · **Entrypoint:** `~/.local/bin/delegate-hook-off` (source `setup/job-scripts/delegate-hook-off` since 2026-12-02) · **Log:** `~/projects/.session-gc/preamble-reapply.log` (shared with the preamble reapply)
 
 ## Purpose and authority
 
@@ -24,5 +24,4 @@ and the script turned it off. No line means nothing needed to change.
 - No alert on failure. A failed run shows only in the shared log.
 - Up to a week can pass between a plugin update and the next run, so the nudge
   can come back for a few days.
-- The script lives only in `~/.local/bin`, outside version control. The off-site
-  backup covers it (it backs up `/home/dev`).
+- Edit the source in `setup/job-scripts/`, then run `setup/job-scripts/install.sh`.

@@ -55,7 +55,7 @@ Times are Lisbon local time.
 | every 10 min | `cd sat-prep && npm run --silent bento:market` | Attain Prep Bento sync | [attainprep-bento-sync.md](attainprep-bento-sync.md) |
 | Sunday 05:00 | `cd finance-tracker && python3 scripts/backup/backup_data.py` | Finance tracker encrypted data backup to the Mac mini | `finance-tracker/scripts/backup/README.md` |
 | 09:05, 15:05 | `hq/watch/usna-summer-seminar.py` | HQ watch: USNA Summer Seminar 2027 application opens (stops itself after the alert) | [usna-watch.md](usna-watch.md) |
-| 15:15 | `~/.local/bin/ads-pull-daily` (under `flock`) | Romance Empire Amazon Ads pull, report only; pushes one data-only commit to `romance-empire` `main` | [ads-pull.md](ads-pull.md) |
+| 15:15 | `~/.local/bin/ads-pull-daily` (under `flock`; source `setup/job-scripts/`) | Romance Empire Amazon Ads pull, report only; pushes one data-only commit to `romance-empire` `main` | [ads-pull.md](ads-pull.md) |
 
 Paths are under `/home/dev/projects/` unless they start with `~`.
 
@@ -64,7 +64,7 @@ Paths are under `/home/dev/projects/` unless they start with `~`.
 | State | Trigger | Unit and entrypoint | Job | Contract or README |
 |---|---|---|---|---|
 | active | daily 03:30 `Europe/Lisbon`, up to 10 min random delay, `Persistent=true` | `restic-offsite.timer` → `restic-offsite.service` | Off-site backup to Backblaze B2, with a test restore | [offsite-backup/README.md](../../offsite-backup/README.md) |
-| enabled, **failing** | monthly on the 5th, 04:00 `UTC`, `Persistent=true` | `btmm-catalogue.timer` → `btmm-catalogue.service` → `my-9-books/scripts/monthly-catalogue.py --upload` | Books That Made Me monthly catalogue build and upload. Failed 2026-11-05 (checkout not on a clean `main`); the 2026-12-05 run will fail the same way unless the checkout changes. | [btmm-catalogue.md](btmm-catalogue.md) |
+| active | monthly on the 5th, 04:00 `UTC`, `Persistent=true` | `btmm-catalogue.timer` → `btmm-catalogue.service` → `~/.local/bin/btmm-catalogue-run --upload` (own clone of `main`; source `setup/btmm-catalogue/`) | Books That Made Me monthly catalogue build and upload. Failed 2026-11-05 from the primary checkout; fixed 2026-12-02. | [btmm-catalogue.md](btmm-catalogue.md) |
 | external | daily | `launchpadlib-cache-clean.timer` (OS-owned) | Deletes `~/.launchpadlib` cache files older than 30 days | not a project job |
 | disabled | every 2 min after the prior run when enabled | `attain-work-queue.timer` → `~/.local/share/attain-work-queue/current/bin/notion-work-queue tick` | Attain Prep Notion work queue | [notion-work-queue.md](notion-work-queue.md). Active on 2026-10-02; disabled since, date not recorded. Unit files and release still on disk. |
 
@@ -157,15 +157,15 @@ Any line or task not in a table above is a new or changed job and needs a row he
 - **The watchdog checks it** (`watchdog/run.py`, `watchdog/triage.py`): MeetTrack
   supervise, ingest, discover and coverage logs (discover and coverage also by
   age), the off-site backup, disk, services, the Mac mini guard, the `bebop-uptime`
-  Worker, alert-watch, leftover processes. The weekly Monday line repeats these.
+  Worker, alert-watch, leftover processes, and since 2026-12-02 the btmm catalogue
+  (`last-run.json`) and the ads pull (its log). The weekly Monday line repeats these.
 - **The job alerts by itself:** alert-watch (failure note; pauses after 3 failures),
   the expect monitor, the coverage check, the Ultimate Portugal refresh slot (mail
   on every non-idle exit), the DIEM drain (Telegram, but a failed send is ignored),
   the finance backup (`FINANCE_BACKUP_TG_CHAT_ID` is set), heal and the four fixers
   (Telegram through `watchdog/fixkit.py`), the USNA watch (fetch failures after 3
   days only), the two GitHub workflows (GitHub's failed-run email).
-- **Nobody is told; the log or journal only:** the btmm catalogue, the ads pull,
-  the Attain Prep feedback sync, parent digest and Bento sync, the Ultimate
+- **Nobody is told; the log or journal only:** the Attain Prep feedback sync, parent digest and Bento sync, the Ultimate
   Portugal morning, poller and SEO slots, rent verification, the MeetTrack
   announcements and folder finder, session-gc, the preamble reapply,
   `delegate-hook-off`, the Claude to Codex mirror, idle-chats.
@@ -180,11 +180,11 @@ on the VM.
 
 | Gap | Evidence | What would close it |
 |---|---|---|
-| The Books That Made Me monthly catalogue fails, and nobody was told. | Failed 2026-11-05; found 2026-12-02. Its guard needs the primary checkout on a clean `main`, and the checkout is on `codex/audit-followups` with an untracked `work/`. | Rex decides: put the checkout back on `main` before 2026-12-05, or have the job build from its own worktree (as the ads pull does). |
-| Jobs that write to production or send to people fail silently. | See "Who notices a failure" below: the btmm catalogue (D1 and R2 upload), the ads pull (push to `romance-empire` `main`), the Attain Prep feedback sync (push to the backlog repo), parent digest and Bento sync (email to families), and the Ultimate Portugal morning, poller and SEO slots all log only. | Add a watchdog check per job (last good run and its age), starting with the btmm catalogue and the ads pull. |
+| Closed 2026-12-02: the Books That Made Me monthly catalogue failed, and nobody was told. | Failed 2026-11-05 because the primary checkout was on a feature branch. | Done (Rex chose option A): the job runs from its own clone and the watchdog checks it. Its disk margin is still thin (see its contract). |
+| Jobs that send to people or push fail silently. | See "Who notices a failure" above: the Attain Prep feedback sync (push to the backlog repo), parent digest and Bento sync (email to families), and the Ultimate Portugal morning, poller and SEO slots log only. The btmm catalogue and the ads pull got watchdog checks on 2026-12-02. | Add a watchdog check per job (last good run and its age). |
 | Most other jobs fail silently too. | Same list below. A job under `flock -n` also skips without a word while the previous run holds the lock; only the MeetTrack discover and coverage jobs have an age check that catches repeated skips. | Add age checks, or accept the risk per job. |
-| Two active job scripts are not in any repo. | `~/.local/bin/delegate-hook-off` and `~/.local/bin/ads-pull-daily`. (The other `~/.local/bin` entrypoints are copies of repo files or pipx installs from this repo: `bebop-uptime-ping` = `setup/uptime-worker/vm-ping.sh`, `idle-chats` = `setup/idle-chats/idle_chats.py`, `diem` and `session-gc` from pipx.) The off-site backup keeps a copy. | Move both scripts into a repo with an install step. |
-| The watchdog's Jev shadow still reads logs of stopped jobs. | `watchdog/monitors.toml` `[[jev_shadow.logs]]` lists the security sweep, backlog runner, Romance ops tick and compose, engage scanner and both Swimtrack engine logs. All seven jobs are stopped. | Remove those entries from `monitors.toml` (a code change). |
+| Closed 2026-12-02: two active job scripts were not in any repo. | `~/.local/bin/delegate-hook-off` and `~/.local/bin/ads-pull-daily`. (The other `~/.local/bin` entrypoints are copies of repo files or pipx installs from this repo: `bebop-uptime-ping` = `setup/uptime-worker/vm-ping.sh`, `idle-chats` = `setup/idle-chats/idle_chats.py`, `diem` and `session-gc` from pipx.) The off-site backup keeps a copy. | Done: source in `setup/job-scripts/`, installed by `setup/job-scripts/install.sh`. |
+| Closed 2026-12-02: the watchdog's Jev shadow read logs of stopped jobs. | `watchdog/monitors.toml` `[[jev_shadow.logs]]` lists the security sweep, backlog runner, Romance ops tick and compose, engage scanner and both Swimtrack engine logs. All seven jobs are stopped. | Done: the seven entries were removed from `monitors.toml`. |
 | The parent digest hour may not be what Rex wants. | Until 2026-12-02 the crontab comment said "9am ET". The job runs at 13:00 Lisbon, which is 08:00 ET most of the year (09:00 for about three weeks). The comment now states the real time. | Rex confirms the hour. |
 | A disabled timer stays on disk. | `attain-work-queue.timer` and its service unit in `~/.config/systemd/user/`, and the release under `~/.local/share/attain-work-queue/`. | Rex decides whether to remove the units and the release. |
 | A GitHub workflow spends Venice credit daily. | `swimtrack` "Editorial Scan" runs every day and calls Venice. | Rex confirms it should keep running. |

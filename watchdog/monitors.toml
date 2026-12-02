@@ -145,34 +145,17 @@ ai_timeout_s            = 300
 # bebop, rent). tests/test_watchdog_jev_shadow.py enforces the obvious ones.
 [jev_shadow]
 enabled = true
+# Logs of stopped jobs were removed on 2026-12-02 (security sweep, backlog runner,
+# Romance ops tick and compose, engage scanner, Swimtrack engine): see
+# docs/contracts/README.md. Add a log back only when its job runs again.
 
 [[jev_shadow.logs]]
 name = "watchdog-cron"
 log  = "/home/dev/projects/ai-harness/watchdog/logs/cron.log"
 
 [[jev_shadow.logs]]
-name = "council-sweep"
-log  = "/home/dev/projects/ai-harness/council/logs/sweep.cron.log"
-
-[[jev_shadow.logs]]
 name = "diem-drain"
 log  = "/home/dev/.local/state/diem/drain.log"
-
-[[jev_shadow.logs]]
-name = "backlog-run"
-log  = "/home/dev/projects/.backlog-run/cron.log"
-
-[[jev_shadow.logs]]
-name = "ops-tick"
-log  = "/home/dev/.local/state/ops/tick.log"
-
-[[jev_shadow.logs]]
-name = "ops-compose"
-log  = "/home/dev/.local/state/ops/compose.log"
-
-[[jev_shadow.logs]]
-name = "engage-scan"
-log  = "/home/dev/.local/state/engage/scan.log"
 
 [[jev_shadow.logs]]
 name = "writing-engine-morning"
@@ -181,14 +164,6 @@ log  = "/home/dev/projects/.session-gc/writing-engine-morning.log"
 [[jev_shadow.logs]]
 name = "writing-engine-poller"
 log  = "/home/dev/projects/.session-gc/writing-engine-poller.log"
-
-[[jev_shadow.logs]]
-name = "swimtrack-engine-morning"
-log  = "/home/dev/projects/.session-gc/swimtrack-engine-morning.log"
-
-[[jev_shadow.logs]]
-name = "swimtrack-engine-poller"
-log  = "/home/dev/projects/.session-gc/swimtrack-engine-poller.log"
 
 [[jev_shadow.logs]]
 name = "session-gc-sweep"
