@@ -1,5 +1,7 @@
 # Agent-attention nudge
 
+> **Status 2026-12-02:** **Retired 2026-10-23.** The cron line is commented out (`# HQ-RETIRED`). This contract is history.
+
 **Contract:** v1.0 · **Date:** 2026-09-05 · **Observed command:** `/home/dev/.local/bin/agents once`
 
 ## Purpose and authority

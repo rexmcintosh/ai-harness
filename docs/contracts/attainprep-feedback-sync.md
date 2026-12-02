@@ -1,5 +1,7 @@
 # Attain Prep feedback sync
 
+> **Status 2026-12-02:** **Active**, every 15 min.
+
 **Contract:** v1.0 · **Date:** 2026-09-05 · **Observed command:** `npm run --silent feedback:market`
 
 ## Purpose and authority

@@ -1,5 +1,7 @@
 # Bebop briefings
 
+> **Status 2026-12-02:** **Retired 2026-10-23.** Both cron lines are commented out (`# HQ-RETIRED`). Since 2026-12-01 the T3 Chief of Staff thread does this job (`~/projects/hq/chief-of-staff/BRIEF.md`). This contract is history.
+
 **Contract:** v1.0 · **Date:** 2026-09-05 · **Observed entrypoint:** `bebop/run-briefing.sh`
 
 ## Purpose and authority

@@ -1,5 +1,7 @@
 # MeetTrack v2 supply engine: discover resumed, two loops paused
 
+> **Status 2026-12-02:** **All three loops active.** Discover resumed 2026-09-18, supervise 2026-09-24, ingest 2026-09-28. The title and header below are out of date. The hub jobs (announcements, folder finder, coverage check) are in [meettrack-hub-jobs.md](meettrack-hub-jobs.md). Times are Lisbon local time: the VM's clock is `Europe/Lisbon` and Debian cron ignores `CRON_TZ`. Where the text below says UTC, read Lisbon time (the same in winter, one hour off from 2027-03-28 to 2027-10-31).
+
 **Record:** v1.1 · **Date:** 2026-09-18 (v1.0: 2026-09-09) · **Observed entries:** one active crontab line for `splash_poller/discover_meets.py` (hourly at :17) and two commented lines for `supervise_meets.py` (every 5 min) and `ingest_entries.py` (every 5 min) · **State:** discover active since 2026-09-18; supervise and ingest paused since 2026-08-15
 
 This record holds a minimal run contract for the resumed discover loop and the open retirement question for the two loops that stay paused.

@@ -1,5 +1,7 @@
 # Session worktree hygiene
 
+> **Status 2026-12-02:** **Active.** Times are Lisbon local time: the VM's clock is `Europe/Lisbon` and Debian cron ignores `CRON_TZ`. Where the text below says UTC, read Lisbon time (the same in winter, one hour off from 2027-03-28 to 2027-10-31).
+
 **Contract:** v1.0 · **Date:** 2026-09-05 · **Observed command:** `session-gc`
 
 ## Purpose and authority

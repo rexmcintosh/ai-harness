@@ -1,5 +1,7 @@
 # Romance Empire Notion ops loop
 
+> **Status 2026-12-02:** **Stopped 2026-10-10.** Both cron lines are commented out (`# ROMANCE-OFF`).
+
 **Contract:** v1.0 · **Date:** 2026-09-18 · **Observed entrypoints:** `romance-empire/scripts/ops-tick.sh` (every 10 minutes) and `romance-empire/scripts/ops-compose.sh` (06:00 UTC)
 
 ## Purpose and authority

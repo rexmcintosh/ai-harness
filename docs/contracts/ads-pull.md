@@ -1,0 +1,35 @@
+# Romance Empire daily Amazon Ads pull
+
+> **Status 2026-12-02:** **Active**, 15:15 Lisbon time, one cron line under `flock`.
+
+**Contract:** v1.0 · **Date:** 2026-12-02 · **Entrypoint:** `~/.local/bin/ads-pull-daily` (bash, not in any repo) → `romance-empire/src/social/ads_pull.py --dry-run` · **Log:** `~/.local/state/ads-pull.log` · **Worktree:** `~/.local/state/ads-pull/worktree` (detached, owned by this job)
+
+## Purpose and authority
+
+Rex, 2026-10-16: pull the Amazon Ads numbers daily, report only. The script
+resets its own worktree to `origin/main`, runs the pull with `--dry-run` (it
+changes nothing on Amazon), and commits only the ads data files
+(`series/*/ads/ads-metrics.yaml`, `series/*/ads/daily/`). It refuses to commit
+when anything else changed. It then pushes that one commit to
+`rexmcintosh/romance-empire` `main`, with up to 3 tries and a rebase between tries.
+
+This is a standing approval for a data-only push to `main`. It never touches the
+primary checkout and never changes code.
+
+**Secrets, names only:** `AMAZON_ADS_CLIENT_ID`, `AMAZON_ADS_CLIENT_SECRET`,
+`AMAZON_ADS_REFRESH_TOKEN` and the profile ids, read from the environment or
+`~/.env` by `ads_pull.py`. GitHub push uses the host's git credentials.
+
+## Success and evidence
+
+A log line `pushed <sha>` (new data) or `no data changes`. Checked 2026-12-02:
+the last run on 2026-12-01 logged `pushed 2c90679e` after one GitHub push error
+(`Internal Server Error`) and a retry.
+
+## Failure, escalation, and gaps
+
+- Exit codes: 2 for an unexpected change outside the data paths, 3 for a failed
+  rebase, 4 for a push that failed 3 times. None of them alerts anyone; the
+  failure shows only in the log.
+- The watchdog does not check this job.
+- The script lives only in `~/.local/bin`, outside version control.

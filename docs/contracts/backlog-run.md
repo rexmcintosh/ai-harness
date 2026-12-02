@@ -1,5 +1,7 @@
 # Backlog runner
 
+> **Status 2026-12-02:** **Paused 2026-10-10.** Both cron lines are commented out (`# AUDIT-OFF`). Never turn them back on without Rex's words.
+
 **Contract:** v1.0 · **Date:** 2026-09-05 · **Observed command:** `backlog-run work`
 
 ## Purpose and authority

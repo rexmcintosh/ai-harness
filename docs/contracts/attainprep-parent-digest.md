@@ -1,5 +1,7 @@
 # Attain Prep parent digest
 
+> **Status 2026-12-02:** **Active.** It runs Monday 13:00 Lisbon time, not 13:00 UTC: the VM's clock is `Europe/Lisbon` and Debian cron ignores `CRON_TZ`. That is 08:00 US Eastern for most of the year and 09:00 for about three weeks (US and EU clocks change on different dates).
+
 **Contract:** v1.0 · **Date:** 2026-09-05 · **Observed command:** `npm run --silent digest:market -- --send`
 
 ## Purpose and authority
