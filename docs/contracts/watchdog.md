@@ -1,5 +1,7 @@
 # Automation watchdog
 
+> **Status 2026-12-02:** **Active**, every 30 min. Since 2026-11-27 the watchdog also has the heal job, a weekly all-well line and four no-AI fixers; see `watchdog/README.md`.
+
 **Contract:** v1.0 · **Date:** 2026-09-05 · **Observed entrypoint:** `watchdog/run-watchdog.sh`
 
 ## Purpose and authority

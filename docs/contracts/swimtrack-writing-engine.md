@@ -1,5 +1,7 @@
 # Swimtrack website writing engine
 
+> **Status 2026-12-02:** **Paused 2026-10-10.** Both cron lines are commented out (`# AUDIT-OFF`).
+
 **Contract:** v1.0 · **Date:** 2026-09-05 · **Observed entrypoints:** `swimtrack-website/engine/morning-run.sh`, `engine/poller-cron.sh`
 
 ## Purpose and authority

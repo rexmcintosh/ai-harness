@@ -1,5 +1,7 @@
 # Attain Prep Bento sync
 
+> **Status 2026-12-02:** **Active**, every 10 min.
+
 **Contract:** v1.0 · **Date:** 2026-09-05 · **Observed command:** `npm run --silent bento:market`
 
 ## Purpose and authority

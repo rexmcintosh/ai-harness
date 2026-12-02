@@ -1,5 +1,7 @@
 # Attain Prep Notion Product work queue
 
+> **Status 2026-12-02:** **Disabled.** `attain-work-queue.timer` is disabled and inactive (it was active on 2026-10-02; the date it stopped is not recorded). The unit files and the release under `~/.local/share/attain-work-queue/` are still on disk.
+
 Owner outcome: moving a clear task to Ready produces a useful recommendation, code change or session handoff without manually copying context into an agent. The original feedback remains linked evidence.
 
 Trigger: user-systemd timer `attain-work-queue.timer`, two minutes after prior completion; entrypoint `~/.local/share/attain-work-queue/current/bin/notion-work-queue tick`. Status Ready is the only task-level launch signal. Initial tasks are Draft. No automatic production release.

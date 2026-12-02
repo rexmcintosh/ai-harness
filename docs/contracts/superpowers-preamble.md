@@ -1,5 +1,7 @@
 # Superpowers preamble reapply
 
+> **Status 2026-12-02:** **Active**, Monday 07:30 Lisbon time. A second line at Monday 07:35 (`~/.local/bin/delegate-hook-off`) keeps the Delegate plugin's prompt nudge off; see [delegate-hook-off.md](delegate-hook-off.md).
+
 **Contract:** v1.0 · **Date:** 2026-09-05 · **Observed entrypoint:** `setup/superpowers-slim-preamble/reapply.sh`
 
 ## Purpose and authority

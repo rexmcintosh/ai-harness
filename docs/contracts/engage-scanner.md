@@ -1,5 +1,7 @@
 # Engage scanner (TikTok comment pilot)
 
+> **Status 2026-12-02:** **Stopped 2026-10-10.** The cron line is commented out (`# ROMANCE-OFF`).
+
 **Contract:** v1.0 · **Date:** 2026-09-09 · **Observed entrypoint:** `romance-empire/scripts/engage-scan.sh heron-creek`
 
 ## Purpose and authority

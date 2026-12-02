@@ -1,5 +1,7 @@
 # Ultimate Portugal writing engine
 
+> **Status 2026-12-02:** **Active.** Times are Lisbon local time: the VM's clock is `Europe/Lisbon` and Debian cron ignores `CRON_TZ`. Where the text below says UTC, read Lisbon time (the same in winter, one hour off from 2027-03-28 to 2027-10-31).
+
 **Contract:** v1.1 · **Date:** 2026-09-09 · **Observed entrypoints:** `ultimate-portugal/engine/morning-run.sh`, `engine/poller-cron.sh`, `engine/seo-run.sh`, `engine/refresh-run.sh next`
 
 v1.1 adds the weekday refresh slot installed in the crontab on 2026-09-07. v1.0 (2026-09-05) covered the first three entrypoints.

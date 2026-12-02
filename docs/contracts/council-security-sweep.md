@@ -1,5 +1,7 @@
 # Council security sweep
 
+> **Status 2026-12-02:** **Paused 2026-10-10.** The cron line is commented out (`# AUDIT-OFF`).
+
 **Contract:** v1.0 · **Date:** 2026-09-05 · **Observed entrypoint:** `council/scripts/security-sweep.sh`
 
 ## Purpose and authority

@@ -1,5 +1,7 @@
 # Ultimate Portugal rent verification
 
+> **Status 2026-12-02:** **Active**, Tuesday 07:15 Lisbon time.
+
 **Contract:** v1.0 · **Date:** 2026-09-05 · **Observed entrypoint:** `ultimate-portugal/scripts/verify-rents.mjs`
 
 ## Purpose and authority

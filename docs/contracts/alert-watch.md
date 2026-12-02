@@ -1,5 +1,7 @@
 # alert-watch
 
+> **Status 2026-12-02:** **Active.** The dispatcher cron line (every 2 min) went live on 2026-11-15; act mode since 2026-11-27 (`alertwatch/config.toml` `mode = "act"`; Rex's dated rule in `~/.claude/CLAUDE.md`); Rex's Telegram replies to @meettrack_bot start runs since 2026-11-29 (`alertwatch.telegram_in`, every minute). The header's "not installed yet" is out of date.
+
 **Contract:** v1.0 · **Date:** 2026-11-15 · **Entrypoint:** `python3 -m alertwatch.dispatch` (cron every 2 min, not installed yet) · **Capture:** `bin/tg-send`
 
 ## Purpose and authority

@@ -15,9 +15,10 @@ July assessment) is in git history: `git show 735ae766:docs/contracts/README.md`
 - Cron is `cron 3.0pl1-184ubuntu2` (Debian). It ignores `CRON_TZ`, so **every cron
   time below is Lisbon local time**. In winter that equals UTC. From 2027-03-28 to
   2027-10-31 each cron job fires one hour earlier in UTC.
-- Several crontab comments still say "UTC" (the MeetTrack block, the coverage
-  check, the Attain Prep digest, the Ultimate Portugal engine). Those comments
-  date from the UTC host. The schedules follow Lisbon time.
+- The crontab comments that still said "UTC" were fixed on 2026-12-02 (comments
+  only; backup `~/.local/state/crontab.bak-20261202-comments`). The crontab now
+  starts with a pointer to this index. Comments inside stopped blocks (Loom,
+  backlog runner, engage scanner) were left as they were.
 - The four DIEM drain lines are DST-proof: each fires at both possible local
   hours and a `date -u` guard lets only the right UTC hour through.
 - systemd timers name their own zone: `restic-offsite.timer` uses
@@ -35,14 +36,14 @@ Times are Lisbon local time.
 | Schedule | Entrypoint(s) | Job | Contract or README |
 |---|---|---|---|
 | every 5 min; hourly at :17; every 5 min | `splash_poller/supervise_meets.py`; `splash_poller/discover_meets.py`; `splash_poller/ingest_entries.py` (each under `flock`) | MeetTrack v2 supervise, discover, ingest (resumed 2026-09-18 to 2026-09-28) | [meettrack-supply-engine.md](meettrack-supply-engine.md) |
-| 06:40, 12:40, 18:40; 06:20, 12:20, 18:20; 07:00 | `splash_poller/announcements.py`; `splash_poller/folder_finder.py --apply`; `splash_poller/coverage_check.py` | MeetTrack announcements, folder finder, coverage check | none (splash_poller repo docs only) |
+| 06:40, 12:40, 18:40; 06:20, 12:20, 18:20; 07:00 | `splash_poller/announcements.py`; `splash_poller/folder_finder.py --apply`; `splash_poller/coverage_check.py` | MeetTrack announcements, folder finder, coverage check | [meettrack-hub-jobs.md](meettrack-hub-jobs.md) |
 | every 5 min | `ai-harness/watchdog/run-expect.sh` | MeetTrack expect monitor (expected meet missing: one Telegram line on @meettrack_bot) | [watchdog/README.md](../../watchdog/README.md) |
 | every 30 min | `ai-harness/watchdog/run-watchdog.sh` (`WATCHDOG_JEV_SHADOW=0`) | Automation watchdog | [watchdog.md](watchdog.md) |
 | Monday 09:00; every 5 min | `python3 -m watchdog.weekly`; `python3 -m watchdog.heal` | Watchdog weekly all-well line; restart of a hung service | [watchdog/README.md](../../watchdog/README.md) |
 | every 15 min; every 15 min; hourly at :23; :10 and :40 | `watchdog.fix_backup`; `watchdog.fix_jobs`; `watchdog.cleanup`; `watchdog.fix_orphans` | No-AI fixers (added 2026-11-27; pause file `~/.local/state/heal/pause`) | [watchdog/README.md](../../watchdog/README.md), "Automatic fixers" |
 | 08:00, 21:00, 23:00, 23:40 UTC (guarded, see above) | `~/.local/bin/diem drain --checkpoint` | DIEM checkpoint drain | [diem-drain.md](diem-drain.md) |
 | every 10 min; Monday 08:00 | `~/.local/bin/session-gc snapshot --quiet`; `~/.local/bin/session-gc sweep` | Session worktree hygiene | [session-gc.md](session-gc.md) |
-| Monday 07:30; Monday 07:35 | `ai-harness/setup/superpowers-slim-preamble/reapply.sh`; `~/.local/bin/delegate-hook-off` | Superpowers preamble reapply; keep the delegate nudge hook off | [superpowers-preamble.md](superpowers-preamble.md); delegate-hook-off: none |
+| Monday 07:30; Monday 07:35 | `ai-harness/setup/superpowers-slim-preamble/reapply.sh`; `~/.local/bin/delegate-hook-off` | Superpowers preamble reapply; keep the delegate nudge hook off | [superpowers-preamble.md](superpowers-preamble.md); [delegate-hook-off.md](delegate-hook-off.md) |
 | hourly at :47 | `ai-harness/setup/claude-codex-mirror/mirror_files.py --apply --quiet` | Claude to Codex file mirror | [setup/claude-codex-mirror/README.md](../../setup/claude-codex-mirror/README.md) |
 | every 2 min; every minute | `python3 -m alertwatch.dispatch`; `python3 -m alertwatch.telegram_in` (both in `ai-harness`, under `flock`) | alert-watch runs and Rex's Telegram replies to @meettrack_bot | [alert-watch.md](alert-watch.md), [alertwatch/README.md](../../alertwatch/README.md) |
 | 04:00 | `~/.local/bin/idle-chats --apply` | Stop Claude desktop chat programs idle for 24 h | [setup/idle-chats/README.md](../../setup/idle-chats/README.md) |
@@ -53,8 +54,8 @@ Times are Lisbon local time.
 | Monday 13:00 | `cd sat-prep && npm run --silent digest:market -- --send` (sources `~/.env`) | Attain Prep parent digest | [attainprep-parent-digest.md](attainprep-parent-digest.md) |
 | every 10 min | `cd sat-prep && npm run --silent bento:market` | Attain Prep Bento sync | [attainprep-bento-sync.md](attainprep-bento-sync.md) |
 | Sunday 05:00 | `cd finance-tracker && python3 scripts/backup/backup_data.py` | Finance tracker encrypted data backup to the Mac mini | `finance-tracker/scripts/backup/README.md` |
-| 09:05, 15:05 | `hq/watch/usna-summer-seminar.py` | HQ watch: USNA Summer Seminar 2027 application opens (stops itself after the alert) | none (HQ `now.md`) |
-| 15:15 | `~/.local/bin/ads-pull-daily` (under `flock`) | Romance Empire Amazon Ads pull, report only | none |
+| 09:05, 15:05 | `hq/watch/usna-summer-seminar.py` | HQ watch: USNA Summer Seminar 2027 application opens (stops itself after the alert) | [usna-watch.md](usna-watch.md) |
+| 15:15 | `~/.local/bin/ads-pull-daily` (under `flock`) | Romance Empire Amazon Ads pull, report only; pushes one data-only commit to `romance-empire` `main` | [ads-pull.md](ads-pull.md) |
 
 Paths are under `/home/dev/projects/` unless they start with `~`.
 
@@ -63,7 +64,7 @@ Paths are under `/home/dev/projects/` unless they start with `~`.
 | State | Trigger | Unit and entrypoint | Job | Contract or README |
 |---|---|---|---|---|
 | active | daily 03:30 `Europe/Lisbon`, up to 10 min random delay, `Persistent=true` | `restic-offsite.timer` → `restic-offsite.service` | Off-site backup to Backblaze B2, with a test restore | [offsite-backup/README.md](../../offsite-backup/README.md) |
-| active | monthly on the 5th, 04:00 `UTC`, `Persistent=true` | `btmm-catalogue.timer` → `btmm-catalogue.service` → `my-9-books/scripts/monthly-catalogue.py --upload` | Books That Made Me monthly catalogue build and upload | none |
+| enabled, **failing** | monthly on the 5th, 04:00 `UTC`, `Persistent=true` | `btmm-catalogue.timer` → `btmm-catalogue.service` → `my-9-books/scripts/monthly-catalogue.py --upload` | Books That Made Me monthly catalogue build and upload. Failed 2026-11-05 (checkout not on a clean `main`); the 2026-12-05 run will fail the same way unless the checkout changes. | [btmm-catalogue.md](btmm-catalogue.md) |
 | external | daily | `launchpadlib-cache-clean.timer` (OS-owned) | Deletes `~/.launchpadlib` cache files older than 30 days | not a project job |
 | disabled | every 2 min after the prior run when enabled | `attain-work-queue.timer` → `~/.local/share/attain-work-queue/current/bin/notion-work-queue tick` | Attain Prep Notion work queue | [notion-work-queue.md](notion-work-queue.md). Active on 2026-10-02; disabled since, date not recorded. Unit files and release still on disk. |
 
@@ -73,6 +74,33 @@ Paths are under `/home/dev/projects/` unless they start with `~`.
 |---|---|---|---|
 | active | daily 08:00 and 18:00 Lisbon, fresh session, posts in the pinned thread | "Chief of Staff: morning" and "Chief of Staff: evening" (project "Bebop HQ") | `~/projects/hq/chief-of-staff/BRIEF.md`; [SETUP.md](../SETUP.md) |
 | disabled | daily 00:10 | "Undertow build: continue after the Venice DIEM reset" (project "Romance Empire"; ran once) | none |
+
+### System level on the VM
+
+No root crontab. `/etc/cron.d`, `/etc/cron.daily|weekly|monthly` and the system
+timers hold only OS-owned jobs (apt, logrotate, man-db, sysstat, e2scrub, fstrim,
+fwupd, snapd, motd, apport). None is a project job.
+
+## Scheduled jobs on other machines and services
+
+These run outside the VM, so the VM's crontab does not show them.
+
+| Where | Schedule | Job | Contract or README |
+|---|---|---|---|
+| Mac mini, LaunchAgent `io.bebop.mini-guard` | every 120 s and at login | `mini-guard tick`: the mini's guard over the VM, with pings to `bebop-uptime` | [setup/mini-guard/README.md](../../setup/mini-guard/README.md) |
+| Mac mini, LaunchAgent `io.lima-vm.autostart.vps` | at login | `limactl` starts the VM | [SETUP.md](../SETUP.md) |
+| Cloudflare Worker `bebop-uptime` | every 5 min (UTC) | Outside alarm: messages Rex when a VM or mini ping is late | [setup/uptime-worker/README.md](../../setup/uptime-worker/README.md) |
+| Cloudflare Worker `swimtrack-website` | every 10 min (UTC) | Season webhook retry sweep and daily Stripe reconciliation (`src/worker.ts`) | `swimtrack-website` repo |
+| Cloudflare Worker `btmm-jobs` | hourly at :07; 03:20 and 03:50 (UTC) | Books That Made Me trends, charts, daily search files | `my-9-books/workers/jobs/README.md` |
+| GitHub Actions, `rexmcintosh/swimtrack` "Editorial Scan" | daily 06:00 UTC (GitHub often starts it late) | Editorial engine scan; **spends Venice credit every day**; opens a review issue; publishes nothing | `swimtrack/.github/workflows/editorial-scan.yml` |
+| GitHub Actions, `rexmcintosh/swimtrack-website` "Season watch" | daily 06:17 UTC | Reads the season database so the free Supabase project does not pause; a failed run emails the workflow's creator | `swimtrack-website/.github/workflows/season-watch.yml` |
+
+The deployed Worker schedules match each repo's `wrangler.jsonc`. All 17 Workers
+in the Cloudflare account were checked on 2026-12-02 through the API
+(`workers/scripts/<name>/schedules`); only these three have crons. Both
+GitHub workflows are `active` and their last scheduled runs succeeded (checked
+2026-12-02 with `gh run list`). The VM watchdog checks the `bebop-uptime`
+Worker's `/status` (`watchdog/triage.py`), so the outside alarm is watched too.
 
 ## Stopped jobs still in the crontab
 
@@ -90,8 +118,8 @@ Rex's words.
 | `# ROMANCE-OFF 2026-10-10` | Engage scanner (1), Romance ops tick and compose (2), BookTok trend tracker (1), TikTok reply drafts (1) | [engage-scanner.md](engage-scanner.md), [romance-ops-loop.md](romance-ops-loop.md); trend tracker and TikTok replies: none |
 
 The Telegram MCP orphan reaper is gone: its timer unit and its script
-(`~/.local/bin/telegram-orphan-reaper.sh`) no longer exist on this host.
-[telegram-orphan-reaper.md](telegram-orphan-reaper.md) is history.
+(`~/.local/bin/telegram-orphan-reaper.sh`) no longer exist on this host, and its
+contract was removed on 2026-12-02 (git history keeps it).
 [jev.md](jev.md) is a contract for a shared client, not a scheduled job.
 
 ## Totals (2026-12-02)
@@ -104,6 +132,8 @@ The Telegram MCP orphan reaper is gone: its timer unit and its script
   ROMANCE-OFF 5).
 - 3 enabled user timers (2 project, 1 OS-owned) and 1 disabled project timer.
 - 2 enabled T3 scheduled tasks and 1 disabled.
+- Elsewhere: 2 Mac mini LaunchAgents, 3 Cloudflare Workers with crons, 2 scheduled
+  GitHub workflows.
 
 ## Re-checking this index
 
@@ -117,15 +147,47 @@ systemctl --user list-timers --all --no-pager                                   
 ```
 
 For T3 scheduled tasks, use `list_scheduled_tasks` per project in a T3 session.
+For the other machines: `ssh bebop_admin@mini 'ls ~/Library/LaunchAgents'`,
+`grep -l crons` over the repos' `wrangler.jsonc` files, and `grep -l 'schedule:'`
+over the repos' GitHub workflow folders.
 Any line or task not in a table above is a new or changed job and needs a row here.
+
+## Who notices a failure (checked 2026-12-02)
+
+- **The watchdog checks it** (`watchdog/run.py`, `watchdog/triage.py`): MeetTrack
+  supervise, ingest, discover and coverage logs (discover and coverage also by
+  age), the off-site backup, disk, services, the Mac mini guard, the `bebop-uptime`
+  Worker, alert-watch, leftover processes. The weekly Monday line repeats these.
+- **The job alerts by itself:** alert-watch (failure note; pauses after 3 failures),
+  the expect monitor, the coverage check, the Ultimate Portugal refresh slot (mail
+  on every non-idle exit), the DIEM drain (Telegram, but a failed send is ignored),
+  the finance backup (`FINANCE_BACKUP_TG_CHAT_ID` is set), heal and the four fixers
+  (Telegram through `watchdog/fixkit.py`), the USNA watch (fetch failures after 3
+  days only), the two GitHub workflows (GitHub's failed-run email).
+- **Nobody is told; the log or journal only:** the btmm catalogue, the ads pull,
+  the Attain Prep feedback sync, parent digest and Bento sync, the Ultimate
+  Portugal morning, poller and SEO slots, rent verification, the MeetTrack
+  announcements and folder finder, session-gc, the preamble reapply,
+  `delegate-hook-off`, the Claude to Codex mirror, idle-chats.
+
+## Not checked
+
+This index does not cover: the MacBook, claude.ai cloud scheduled tasks, Supabase
+`pg_cron` jobs, Home Assistant automations, and GitHub repos that are not cloned
+on the VM.
 
 ## Open gaps
 
 | Gap | Evidence | What would close it |
 |---|---|---|
-| Seven active jobs have no contract or README. | The MeetTrack announcements, folder finder and coverage check; `delegate-hook-off`; the USNA watch; the ads pull; the btmm timer. | A short README per job, or a decision that the job should go. |
-| Crontab comments say UTC where the schedule is Lisbon time. | The host moved from the UTC VPS to the Lisbon VM in September and October 2026. Example: the Attain Prep digest comment says "13:00 UTC (9am ET)", but 13:00 Lisbon is 08:00 ET all year. | Fix the comments in a crontab edit Rex approves, and confirm the digest hour Rex wants. |
-| The disabled work queue timer and the dead reaper contract stay on disk. | `attain-work-queue.timer` unit and release folder; `telegram-orphan-reaper.md`. | Rex decides whether to remove the unit, the release and the contract. |
+| The Books That Made Me monthly catalogue fails, and nobody was told. | Failed 2026-11-05; found 2026-12-02. Its guard needs the primary checkout on a clean `main`, and the checkout is on `codex/audit-followups` with an untracked `work/`. | Rex decides: put the checkout back on `main` before 2026-12-05, or have the job build from its own worktree (as the ads pull does). |
+| Jobs that write to production or send to people fail silently. | See "Who notices a failure" below: the btmm catalogue (D1 and R2 upload), the ads pull (push to `romance-empire` `main`), the Attain Prep feedback sync (push to the backlog repo), parent digest and Bento sync (email to families), and the Ultimate Portugal morning, poller and SEO slots all log only. | Add a watchdog check per job (last good run and its age), starting with the btmm catalogue and the ads pull. |
+| Most other jobs fail silently too. | Same list below. A job under `flock -n` also skips without a word while the previous run holds the lock; only the MeetTrack discover and coverage jobs have an age check that catches repeated skips. | Add age checks, or accept the risk per job. |
+| Two active job scripts are not in any repo. | `~/.local/bin/delegate-hook-off` and `~/.local/bin/ads-pull-daily`. (The other `~/.local/bin` entrypoints are copies of repo files or pipx installs from this repo: `bebop-uptime-ping` = `setup/uptime-worker/vm-ping.sh`, `idle-chats` = `setup/idle-chats/idle_chats.py`, `diem` and `session-gc` from pipx.) The off-site backup keeps a copy. | Move both scripts into a repo with an install step. |
+| The watchdog's Jev shadow still reads logs of stopped jobs. | `watchdog/monitors.toml` `[[jev_shadow.logs]]` lists the security sweep, backlog runner, Romance ops tick and compose, engage scanner and both Swimtrack engine logs. All seven jobs are stopped. | Remove those entries from `monitors.toml` (a code change). |
+| The parent digest hour may not be what Rex wants. | Until 2026-12-02 the crontab comment said "9am ET". The job runs at 13:00 Lisbon, which is 08:00 ET most of the year (09:00 for about three weeks). The comment now states the real time. | Rex confirms the hour. |
+| A disabled timer stays on disk. | `attain-work-queue.timer` and its service unit in `~/.config/systemd/user/`, and the release under `~/.local/share/attain-work-queue/`. | Rex decides whether to remove the units and the release. |
+| A GitHub workflow spends Venice credit daily. | `swimtrack` "Editorial Scan" runs every day and calls Venice. | Rex confirms it should keep running. |
 | Cron entries do not point to these contracts. | Crontab commands call the entrypoints directly. | Add pointers only in an approved crontab edit. |
-| Several jobs load all of `~/.env` when they need few keys. | The Attain Prep digest line sources `~/.env`; see the September version for the full list. | Narrow each entrypoint to the keys it needs. |
-| New jobs appear without a row here. | Since September: the fixers, heal, weekly, alert-watch, idle-chats, uptime ping, USNA watch, ads pull, btmm timer, Chief of Staff. | The Chief of Staff snapshot reports the crontab count each run; a change in the count is the cue to update this file. |
+| Several jobs load all of `~/.env` when they need few keys. | The Attain Prep digest line sources `~/.env`; `ads_pull.py` falls back to `~/.env`; see the September version for the older list. | Narrow each entrypoint to the keys it needs. |
+| New jobs appear without a row here. | Since September: the fixers, heal, weekly, alert-watch, idle-chats, uptime ping, USNA watch, ads pull, btmm timer, Chief of Staff. | The Chief of Staff compares the snapshot's crontab counts with the totals above on each run and reports a difference (`hq/chief-of-staff/BRIEF.md`). |
