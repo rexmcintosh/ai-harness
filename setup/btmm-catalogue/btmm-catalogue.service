@@ -1,0 +1,15 @@
+[Unit]
+Description=Books That Made Me monthly catalogue
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/state/btmm-catalogue
+Environment=PATH=/home/dev/.nvm/versions/node/v22.22.3/bin:/home/dev/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/btmm-catalogue-run --upload
+TimeoutStartSec=12h
+UMask=0077
+LimitCORE=0
+StandardOutput=journal
+StandardError=journal

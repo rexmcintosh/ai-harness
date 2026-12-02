@@ -6,7 +6,7 @@
 
 ## Purpose and authority
 
-Rex, 2026-10-14: Cai applies for the USNA Summer Seminar 2027. Last year the
+Rex, 2026-10-14: a family application for the USNA Summer Seminar 2027. Last year the
 application opened on 6 Jan 2026 at 09:00 EST. Twice a day the script reads
 `https://www.usna.edu/Admissions/Programs/NASS.php`, keeps only the status lines
 (open and close dates, the "applications are closed" banner, any apply link), and

@@ -1,0 +1,10 @@
+[Unit]
+Description=Build the Books That Made Me catalogue monthly
+
+[Timer]
+OnCalendar=*-*-05 04:00:00 UTC
+Persistent=true
+Unit=btmm-catalogue.service
+
+[Install]
+WantedBy=timers.target

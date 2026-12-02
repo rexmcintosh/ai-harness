@@ -129,6 +129,106 @@ def check_mini_guard(heartbeat_text: str | None, now_epoch: float, *, stale_afte
     return CheckStatus("mini-guard", "ok", f"Mac mini guard ran {int(age)} s ago")
 
 
+def _next_monthly_run(after_epoch: float, day: int = 5, hour: int = 4) -> float:
+    """The first `day`-of-month `hour`:00 UTC strictly after after_epoch (btmm-catalogue.timer)."""
+    t = datetime.fromtimestamp(after_epoch, timezone.utc)
+    candidate = t.replace(day=day, hour=hour, minute=0, second=0, microsecond=0)
+    if candidate.timestamp() <= after_epoch:
+        year, month = (t.year + 1, 1) if t.month == 12 else (t.year, t.month + 1)
+        candidate = candidate.replace(year=year, month=month)
+    return candidate.timestamp()
+
+
+def check_btmm_catalogue(state_text: str | None, now_epoch: float, *,
+                         stale_after_days: float = 33, stuck_after_h: float = 14) -> CheckStatus:
+    """The Books That Made Me monthly catalogue (user timer, the 5th at 04:00 UTC).
+    Its wrapper, setup/btmm-catalogue/run.sh, writes last-run.json at the start and
+    the end of each run. It uploads to production and had no alert: the 2026-11-05
+    failure was found four weeks later. A failed run is crit; a run still marked
+    running after stuck_after_h (the service limit is 12 h) is crit; no good run for
+    stale_after_days is warn (the timer is monthly)."""
+    name = "btmm-catalogue"
+    if state_text is None:
+        return CheckStatus(name, "warn", "btmm catalogue: its last-run.json is unreadable")
+    try:
+        d = json.loads(state_text)
+        status = d["status"]
+        started = float(d["started"])
+        finished = float(d["finished"]) if d.get("finished") is not None else None
+        if not (math.isfinite(started) and (finished is None or math.isfinite(finished))):
+            raise ValueError
+        day = datetime.fromtimestamp(started, timezone.utc).strftime("%Y-%m-%d")
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError, OSError):
+        return CheckStatus(name, "warn", "btmm catalogue: its last-run.json is unreadable",
+                           evidence=(state_text or "")[:200])
+    detail = str(d.get("detail") or "")[:160]
+    if status == "failed":
+        return CheckStatus(name, "crit", f"btmm monthly catalogue failed ({day}): {detail}".rstrip(": "),
+                           evidence=detail)
+    if status == "running":
+        if (now_epoch - started) / 3600 > stuck_after_h:
+            return CheckStatus(name, "crit", f"btmm monthly catalogue started {day} and never finished")
+        return CheckStatus(name, "ok", "btmm monthly catalogue is running")
+    if status == "installed":
+        due = _next_monthly_run(started)
+        if now_epoch > due + stuck_after_h * 3600:
+            when = datetime.fromtimestamp(due, timezone.utc).strftime("%Y-%m-%d")
+            return CheckStatus(name, "warn", f"btmm monthly catalogue was due on {when} and has not run")
+        return CheckStatus(name, "ok", "btmm monthly catalogue installed; first run pending")
+    if status != "ok" or finished is None:
+        return CheckStatus(name, "warn", f"btmm catalogue: unknown last-run status {status!r}")
+    age_d = (now_epoch - finished) / 86400
+    if age_d > stale_after_days:
+        return CheckStatus(name, "warn", f"btmm monthly catalogue has not run for {age_d:.0f} days")
+    return CheckStatus(name, "ok", f"btmm monthly catalogue ok ({day})")
+
+
+_ADS_LINE = re.compile(r"^(?P<ts>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (?P<msg>.*)$")
+_ADS_GOOD = ("pushed ", "no data changes")
+_ADS_BAD = ("ABORT", "rebase failed", "push failed")
+
+
+def check_ads_pull(log_text: str, now_epoch: float, *, to_epoch, max_age_h: float = 27,
+                   unfinished_after_h: float = 2) -> CheckStatus:
+    """The daily Amazon Ads pull (cron 15:15, ~/.local/bin/ads-pull-daily). It pushes a
+    data-only commit to romance-empire main and had no alert. Each run logs
+    "pull start" and ends with "pushed <sha>" or "no data changes"; its own failures
+    log ABORT, "rebase failed" or "push failed after retries", and a crash ends the
+    run with no end line. Log times are server local time; to_epoch converts them.
+    The newest run decides: a failure line is crit, a run with no end line after
+    unfinished_after_h is crit. No good run for max_age_h is warn."""
+    name = "ads-pull"
+    runs: list[dict] = []
+    last_good = None
+    for line in log_text.splitlines():
+        m = _ADS_LINE.match(line)
+        if not m:
+            continue
+        try:
+            ts = to_epoch(m["ts"])
+        except (ValueError, OverflowError):
+            continue
+        msg = m["msg"]
+        if msg.startswith("pull start"):
+            runs.append({"start": ts, "end": None, "bad": None})
+        elif runs and msg.startswith(_ADS_GOOD):
+            runs[-1]["end"] = ts
+            last_good = ts
+        elif runs and msg.startswith(_ADS_BAD):
+            runs[-1]["bad"] = msg[:160]
+    if not runs:
+        return CheckStatus(name, "warn", "ads pull: no runs in its log")
+    last = runs[-1]
+    if last["bad"]:
+        return CheckStatus(name, "crit", f"ads pull failed: {last['bad']}", evidence=last["bad"])
+    if last["end"] is None and (now_epoch - last["start"]) / 3600 > unfinished_after_h:
+        return CheckStatus(name, "crit", "ads pull: the last run stopped without finishing (see ~/.local/state/ads-pull.log)")
+    if last_good is None or (now_epoch - last_good) / 3600 > max_age_h:
+        age = "never" if last_good is None else f"{(now_epoch - last_good) / 3600:.0f} h ago"
+        return CheckStatus(name, "warn", f"ads pull: last good run {age}")
+    return CheckStatus(name, "ok", f"ads pull ok, {(now_epoch - last_good) / 3600:.0f} h ago")
+
+
 def check_service_active(name: str, systemctl_output: str) -> CheckStatus:
     """`systemctl is-active <unit>` — 'active' is ok, anything else is crit."""
     state = systemctl_output.strip()

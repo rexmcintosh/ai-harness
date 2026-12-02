@@ -22,8 +22,10 @@ import tomllib
 from .triage import (
     CheckStatus,
     LEVELS,
+    check_ads_pull,
     check_alertwatch,
     check_backup,
+    check_btmm_catalogue,
     check_bebop_runs,
     check_cron_log,
     check_disk,
@@ -494,6 +496,29 @@ def read_outside_alarm(secret_path: Path) -> tuple[str | None, str]:
     return None, "could not be reached from the server (network, DNS or Cloudflare)"
 
 
+BTMM_CATALOGUE_STATE = Path(os.environ.get("BTMM_CATALOGUE_STATE")
+                            or Path.home() / ".local" / "state" / "btmm-catalogue" / "last-run.json")
+ADS_PULL_LOG = Path(os.environ.get("ADS_PULL_LOG") or Path.home() / ".local" / "state" / "ads-pull.log")
+
+
+BTMM_TIMER_UNIT = Path(os.environ.get("BTMM_TIMER_UNIT")
+                       or Path.home() / ".config" / "systemd" / "user" / "btmm-catalogue.timer")
+
+
+def _btmm_installed() -> bool:
+    return BTMM_TIMER_UNIT.exists()
+
+
+def _ads_pull_installed() -> bool:
+    cron = _cmd(["crontab", "-l"])
+    return not cron.strip() or "ads-pull-daily" in cron  # unreadable crontab: keep checking
+
+
+def _local_epoch(stamp: str) -> float:
+    """'YYYY-MM-DD HH:MM:SS' in the server's local time (as `date '+%F %T'` writes it)."""
+    return time.mktime(time.strptime(stamp, "%Y-%m-%d %H:%M:%S"))
+
+
 def collect(now_epoch: int, prior_metrics: dict | None = None) -> tuple[list[CheckStatus], dict]:
     """Gather every signal into normalized statuses. Returns (statuses, new_metrics).
     Missing optional signals are skipped (not invented as failures)."""
@@ -532,6 +557,19 @@ def collect(now_epoch: int, prior_metrics: dict | None = None) -> tuple[list[Che
     alertwatch = alertwatch_status(now_epoch)
     if alertwatch is not None:
         out.append(alertwatch)
+
+    # Two jobs that write to production on their own (docs/contracts/btmm-catalogue.md,
+    # ads-pull.md). A job counts as installed here when its unit or cron line is; from
+    # then on a missing or unreadable state file warns instead of hiding the check.
+    if _btmm_installed():
+        text = _read(BTMM_CATALOGUE_STATE)
+        out.append(check_btmm_catalogue(text, now_epoch) if text is not None
+                   else CheckStatus("btmm-catalogue", "warn",
+                                    f"btmm catalogue: {BTMM_CATALOGUE_STATE} is missing or unreadable"))
+    if _ads_pull_installed():
+        text = _read(ADS_PULL_LOG)
+        out.append(check_ads_pull(text, now_epoch, to_epoch=_local_epoch) if text is not None
+                   else CheckStatus("ads-pull", "warn", f"ads pull: {ADS_PULL_LOG} is missing or unreadable"))
 
     try:
         configured = OUTSIDE_ALARM_SECRET.stat().st_size > 0
