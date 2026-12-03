@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "bebop-alerts",
+  "main": "src/index.js",
+  "compatibility_date": "2026-09-01",
+  // Reached as https://bebop-alerts.rex-651.workers.dev. Every path checks a secret.
+  "workers_dev": true,
+  // Logs only: the code never logs T3_WEBHOOK_URL or request bodies.
+  "observability": { "enabled": true },
+  "triggers": { "crons": ["*/5 * * * *"] },
+  // Secrets (wrangler secret put): T3_WEBHOOK_URL, GITHUB_WEBHOOK_SECRET, INGEST_SECRET,
+  // CF_WEBHOOK_SECRET. Values live in ~/.config/bebop-alerts/ on the VM (README.md).
+  "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "Hub" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Hub"] }]
+}
