@@ -41,10 +41,16 @@ only; see [MESH-ONLY-LOCKDOWN.md](MESH-ONLY-LOCKDOWN.md)).
     is reserved). Chrome reaches it through the native host
     `com.anthropic.claude_code_browser_extension` (manifest in Chrome's
     `NativeMessagingHosts`, wrapper `~/.claude/chrome/chrome-native-host`).
-    `~/.claude.json` has `claudeInChromeDefaultEnabled: true` (backup
-    `~/.claude.json.bak-20261203-chrome`). Proven: a Mac thread made a Gmail
+    `~/.claude.json` also has `claudeInChromeDefaultEnabled: true` (backup
+    `~/.claude.json.bak-20261203-chrome`), but that setting alone gave T3 threads
+    no Chrome tools; the `chrome-bridge` MCP server is what works. Proven: a Mac thread made a Gmail
     filter in Rex's signed-in Chrome. The Mac's `claude` CLI over SSH cannot
     log in (no keychain), so browser jobs run as Mac T3 threads, not over SSH.
+  - **Gmail connector limits:** the claude.ai Gmail connector reads, drafts and sends
+    only. Archive, label, spam and filter calls fail with "Insufficient scope", and it
+    has no filter tool. Do those through a MacBook thread (above). The Chief of
+    Staff BRIEF says so too. Link renewal: backlog item
+    `2026-12-03-renew-macbook-t3-link`.
   - T3's CLI can drive threads: `t3 thread list|start|send|show`.
   - **Chief of Staff thread** (since 2026-12-01; replaces the OpenBot plan): the
     thread "Chief of Staff" in the T3 project "Bebop HQ" (root `/home/dev`), Claude
