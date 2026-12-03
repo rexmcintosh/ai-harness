@@ -25,9 +25,16 @@ only; see [MESH-ONLY-LOCKDOWN.md](MESH-ONLY-LOCKDOWN.md)).
   `t3 serve` v0.1.11 as the user service `t3code.service`, on `127.0.0.1:3773`,
   shared on the tailnet at `https://bebop-vm.taila64e8f.ts.net:8444`.
   The MacBook's T3 app connects to that server; the MacBook is a window.
-  - **No environments are linked** (`t3 environment list`: none). So agents on
-    the VM cannot start work on the MacBook. On-screen jobs on the MacBook need
-    `t3 environment link` first.
+  - **MacBook linked (2026-12-03):** the VM links to `RexMB` (environment
+    `263ba930-8bf0-4220-a2a8-eab8d46014c8`) at `https://rexmb.taila64e8f.ts.net`
+    (the Mac's own `tailscale serve` of its T3 desktop server, 127.0.0.1:3773),
+    full-access, expires 2027-01-02. Agents here can start threads on the Mac
+    (`t3_thread_launch` with that environmentId; pass `modelSelection`, Mac
+    scratch projects have no default model). Re-link before expiry: on the Mac
+    `~/.t3/bin/t3 pair --label bebop-vm-agents` (over `ssh rexmcintosh@rexmb`),
+    then here `t3 environment link https://rexmb.taila64e8f.ts.net
+    --pairing-code <token> --access full-access`. Never print the token. The Mac
+    also has the Antigravity provider on (Gemini 4 Neon); the VM does not.
   - T3's CLI can drive threads: `t3 thread list|start|send|show`.
   - **Chief of Staff thread** (since 2026-12-01; replaces the OpenBot plan): the
     thread "Chief of Staff" in the T3 project "Bebop HQ" (root `/home/dev`), Claude
@@ -39,7 +46,7 @@ only; see [MESH-ONLY-LOCKDOWN.md](MESH-ONLY-LOCKDOWN.md)).
     then T3 threads, Gmail and Calendar through its own tools. It may read, draft,
     update now.md and the backlog, and start up to 2 worker threads per run (4
     open at most). Sends, calendar changes, merges, public or paid actions wait
-    for Rex; money moves never. No Telegram, webhook or MacBook link yet.
+    for Rex; money moves never. No Telegram or webhook yet; MacBook linked 2026-12-03.
     T3 shows the next runs in UTC (08:00Z, 18:00Z), but `fixed_time` tasks run on
     the server's local clock (`Europe/Lisbon`), so they stay at 08:00 and 18:00
     Lisbon after the clocks change (checked in the T3 0.1.11 scheduler code on
