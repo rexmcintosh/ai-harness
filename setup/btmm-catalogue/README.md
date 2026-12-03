@@ -44,9 +44,13 @@ crit every 6 hours. To clear it, fix the cause and run the job again:
 `systemctl --user start btmm-catalogue.service`. alert-watch has no rerun entry
 for this job, so it never starts an upload by itself.
 
-The build itself needs at least 25 GiB of free disk (the script checks). It
-downloads its data dumps (about 17 GB) into `~/btmm-work`; `watchdog.cleanup`
-never touches that folder. The first full build from the clone is due on
-2026-12-05; before that only `--check` and the pipeline's start-up were tested.
+The build streams Open Library's data dumps from archive.org and keeps none on
+disk (my-9-books commit `da3747f`, December 2026). Before that it
+downloaded them into `~/btmm-work/dumps` (about 17 GB a month, never deleted).
+It needs at least 12 GiB free at the start (the script checks); its own work
+files in `~/btmm-work` peaked at about 7 GB in October. `watchdog.cleanup` never
+touches that folder. A streamed `--dry-run` on the 2026-10-31 dumps passed on
+2026-12-03 (79 minutes, 1,499,143 books). The first upload from the clone is due
+on 2026-12-05.
 
 Contract: [docs/contracts/btmm-catalogue.md](../../docs/contracts/btmm-catalogue.md).
