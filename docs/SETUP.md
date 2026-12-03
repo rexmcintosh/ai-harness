@@ -35,6 +35,15 @@ only; see [MESH-ONLY-LOCKDOWN.md](MESH-ONLY-LOCKDOWN.md)).
     then here `t3 environment link https://rexmb.taila64e8f.ts.net
     --pairing-code <token> --access full-access`. Never print the token. The Mac
     also has the Antigravity provider on (Gemini 4 Neon); the VM does not.
+  - **Copywriting goes to Gemini Neon (2026-12-03):** Rex's rule in both machines'
+    `~/.claude/CLAUDE.md` ("Copywriting goes to Gemini Neon"). VM agents hand copy
+    drafts to Neon on the Mac with `delegate_task`, target environmentId
+    `263ba930-8bf0-4220-a2a8-eab8d46014c8`, projectId
+    `cc7237fb-a8c4-4b74-9833-528ce254514d` (Mac "No project"), provider
+    `antigravity`, model `gemini-4-neon`. The VM has no `agy` and no Google login,
+    so this route needs the Mac awake; otherwise Claude writes and says so.
+    `~/.claude/delegate/venice.md` notes the exception. Backups of both CLAUDE.md
+    files: `~/.claude/CLAUDE.md.bak-20261203-neon`.
   - **Browser control on the MacBook (2026-12-03):** Mac T3 Claude threads get
     Claude in Chrome through the user MCP server `chrome-bridge`
     (`~/.local/bin/claude --claude-in-chrome-mcp`; the name `claude-in-chrome`
