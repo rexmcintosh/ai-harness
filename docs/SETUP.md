@@ -35,6 +35,16 @@ only; see [MESH-ONLY-LOCKDOWN.md](MESH-ONLY-LOCKDOWN.md)).
     then here `t3 environment link https://rexmb.taila64e8f.ts.net
     --pairing-code <token> --access full-access`. Never print the token. The Mac
     also has the Antigravity provider on (Gemini 4 Neon); the VM does not.
+  - **Browser control on the MacBook (2026-12-03):** Mac T3 Claude threads get
+    Claude in Chrome through the user MCP server `chrome-bridge`
+    (`~/.local/bin/claude --claude-in-chrome-mcp`; the name `claude-in-chrome`
+    is reserved). Chrome reaches it through the native host
+    `com.anthropic.claude_code_browser_extension` (manifest in Chrome's
+    `NativeMessagingHosts`, wrapper `~/.claude/chrome/chrome-native-host`).
+    `~/.claude.json` has `claudeInChromeDefaultEnabled: true` (backup
+    `~/.claude.json.bak-20261203-chrome`). Proven: a Mac thread made a Gmail
+    filter in Rex's signed-in Chrome. The Mac's `claude` CLI over SSH cannot
+    log in (no keychain), so browser jobs run as Mac T3 threads, not over SSH.
   - T3's CLI can drive threads: `t3 thread list|start|send|show`.
   - **Chief of Staff thread** (since 2026-12-01; replaces the OpenBot plan): the
     thread "Chief of Staff" in the T3 project "Bebop HQ" (root `/home/dev`), Claude
