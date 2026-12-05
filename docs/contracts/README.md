@@ -2,6 +2,7 @@
 
 **Checked live on 2026-12-02** on `lima-vps` (bebop-vm) as `dev`, from `crontab -l`,
 `systemctl --user list-timers --all`, the user unit files and T3's scheduled tasks.
+The crontab counts were re-checked on 2026-12-05.
 This index lists every job that runs on a clock, what it is for, and where its
 contract or README lives. It records what is installed. It does not change,
 validate or enforce any job.
@@ -123,12 +124,13 @@ The Telegram MCP orphan reaper is gone: its timer unit and its script
 contract was removed on 2026-12-02 (git history keeps it).
 [jev.md](jev.md) is a contract for a shared client, not a scheduled job.
 
-## Totals (2026-12-02)
+## Totals (crontab 2026-12-05, the rest 2026-12-02)
 
-- 38 active cron lines: MeetTrack 6, expect monitor 1, watchdog 1, watchdog weekly
+- 40 active cron lines: MeetTrack 6, expect monitor 1, watchdog 1, watchdog weekly
   and heal 2, fixers 4, DIEM 4, session-gc 2, preamble and delegate hook 2, mirror 1,
-  alert-watch 2, idle-chats 1, uptime ping 1, rent verification 1, Ultimate Portugal
-  engine 4, Attain Prep 3, finance backup 1, USNA watch 1, ads pull 1. The sum is 38.
+  alert-watch 2, idle-chats 1, uptime ping 1, bebop-alerts 2, rent verification 1,
+  Ultimate Portugal engine 4, Attain Prep 3, finance backup 1, USNA watch 1, ads pull 1.
+  The sum is 40.
 - 14 commented job lines with a stop marker (HQ-RETIRED 3, AUDIT-OFF 5, LOOM-OFF 1,
   ROMANCE-OFF 5).
 - 3 enabled user timers (2 project, 1 OS-owned) and 1 disabled project timer.
@@ -141,7 +143,7 @@ contract was removed on 2026-12-02 (git history keeps it).
 Run on `lima-vps` as `dev`:
 
 ```
-crontab -l | grep -vE '^\s*#|^\s*$|^[A-Za-z_]+=' | wc -l                        # expect 38
+crontab -l | grep -vE '^\s*#|^\s*$|^[A-Za-z_]+=' | wc -l                        # expect 40
 crontab -l | grep -cE '^# *(HQ-RETIRED|AUDIT-OFF|ROMANCE-OFF|LOOM-OFF)'          # expect 14
 crontab -l | grep -vE '^\s*#|^\s*$|^[A-Za-z_]+=' | awk '{for(i=6;i<=NF;i++) printf "%s ", $i; print ""}' | sort
 systemctl --user list-timers --all --no-pager                                   # expect restic-offsite, btmm-catalogue, launchpadlib-cache-clean
