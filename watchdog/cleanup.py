@@ -55,8 +55,8 @@ VSCODE_SERVERS = HOME / ".vscode-server" / "cli" / "servers"
 PROJECTS = HOME / "projects"
 LOCK_FILES = ("package-lock.json", "pnpm-lock.yaml", "yarn.lock")
 MAC_CACHES = ("com.microsoft.VSCode.ShipIt", "com.bitwarden.desktop.ShipIt", "bitwarden-updater")
-LEFT_FOR_REX = ("~/home/dev (a stray copy of projects, 4.6 GB on 2026-11-27)",
-                "/var/lib/containerd (5.2 GB)", "~/projects/_archive (1.8 GB)",
+STRAY_COPY = HOME / "home" / "dev"   # doubled ~/home/dev/projects copies from the Mac app
+LEFT_FOR_REX = ("/var/lib/containerd (5.2 GB)", "~/projects/_archive (1.8 GB)",
                 "Claude and Codex chat history (~/.claude/projects, ~/.codex)")
 
 
@@ -241,12 +241,25 @@ def idle_node_modules(in_use: list[str], now_epoch: float) -> str | None:
             "`npm ci` rebuilds them)")
 
 
+def stray_copy_note() -> str | None:
+    """The stray ~/home/dev folder with its size measured now; None once it is gone."""
+    try:
+        if not STRAY_COPY.is_dir():
+            return None
+        size = size_bytes(STRAY_COPY)
+    except OSError:
+        return None
+    shown = gb(size) if size >= 1e9 else f"{size / 1e6:.0f} MB" if size >= 1e6 else "under 1 MB"
+    return f"~/home/dev (a stray copy of projects, {shown} now)"
+
+
 def left_for_rex(in_use: list[str], now_epoch: float) -> list[str]:
     try:
         note = idle_node_modules(in_use, now_epoch)
     except OSError:
         note = None
-    return [*LEFT_FOR_REX, *([note] if note else [])]
+    stray = stray_copy_note()
+    return [*([stray] if stray else []), *LEFT_FOR_REX, *([note] if note else [])]
 
 
 def mac_free_gb() -> float | None:

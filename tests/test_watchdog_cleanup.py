@@ -86,6 +86,7 @@ class World:
         monkeypatch.setattr(cleanup.time, "time", lambda: NOW)
         monkeypatch.setattr(cleanup, "df_pct", lambda path="/": self.disk.pop(0) if len(self.disk) > 1 else self.disk[0])
         monkeypatch.setattr(cleanup, "in_use_paths", lambda: [])
+        monkeypatch.setattr(cleanup, "STRAY_COPY", tmp_path / "no-stray-copy")
         monkeypatch.setattr(cleanup, "step1", lambda dry, in_use: self.step1_calls.append(dry) or ["old copies (2.0 GB)"])
         monkeypatch.setattr(cleanup, "idle_node_modules", lambda in_use, now: "node_modules in 1 projects (x; 1.0 GB)")
         monkeypatch.setattr(cleanup, "mac_free_gb", lambda: mac)
@@ -227,3 +228,24 @@ def test_a_disk_that_stays_full_still_gets_its_notes_out(tmp_path, monkeypatch):
     monkeypatch.setattr(fixkit, "flush", full)
     cleanup.main([])
     assert w.sent[0].startswith("CLEANED") and w.sent[1].startswith("PROBLEM")
+
+
+def test_stray_copy_note_measures_size_now(tmp_path, monkeypatch):
+    stray = tmp_path / "home" / "dev"
+    monkeypatch.setattr(cleanup, "STRAY_COPY", stray)
+    assert cleanup.stray_copy_note() is None                 # gone: no line at all
+    (stray / "projects" / "x").mkdir(parents=True)
+    (stray / "projects" / "x" / "big").write_bytes(b"\0" * 3_000_000)
+    note = cleanup.stray_copy_note()
+    assert note.startswith("~/home/dev (a stray copy of projects, ") and note.endswith(" MB now)")
+    assert "2026-11-27" not in note and "4.6 GB" not in note
+    monkeypatch.setattr(cleanup, "size_bytes", lambda p: 40_000)
+    assert cleanup.stray_copy_note() == "~/home/dev (a stray copy of projects, under 1 MB now)"
+    monkeypatch.setattr(cleanup, "size_bytes", lambda p: 2_500_000_000)
+    assert cleanup.stray_copy_note() == "~/home/dev (a stray copy of projects, 2.5 GB now)"
+
+
+def test_left_for_rex_drops_the_stray_copy_line_once_gone(tmp_path, monkeypatch):
+    monkeypatch.setattr(cleanup, "STRAY_COPY", tmp_path / "gone")
+    monkeypatch.setattr(cleanup, "idle_node_modules", lambda in_use, now: None)
+    assert not any("home/dev" in line for line in cleanup.left_for_rex([], NOW))
