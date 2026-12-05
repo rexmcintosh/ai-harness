@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import re
 
+from alertwatch.notes import QUIET_VERDICTS
+
 LIST_KEYS = ("entries", "actions", "merges", "pending_checks", "needs_rex", "closes")
 NOTE_MAX = 1500
 DETAILS_MAX = 4000
@@ -17,9 +19,15 @@ _LIMIT_RE = re.compile(r"(?:Claude AI )?usage limit reached"
                        re.IGNORECASE)
 
 
-def parse_result(text: str) -> dict | None:
+def parse_result(text: str, *, quiet_blank_ok: bool = False) -> dict | None:
     """The last fenced ```json block of the run's final text, checked. Anything a
-    report quoted earlier in the output is ignored."""
+    report quoted earlier in the output is ignored.
+
+    The note must say something. POLICY.md tells every run to fill it. The one
+    allowance is for compatibility: with `quiet_blank_ok` on, a quiet run (at least one
+    entry, every verdict a quiet string, every other list empty) may leave it blank,
+    since notes.run_note sends nothing for such a run anyway. The caller turns this
+    off for a run on Rex's own message, which must answer him."""
     blocks = _BLOCK_RE.findall(text or "")
     if not blocks:
         return None
@@ -30,16 +38,28 @@ def parse_result(text: str) -> dict | None:
     if not isinstance(obj, dict):
         return None
     note = obj.get("note")
-    if not isinstance(note, str) or not note.strip():
+    if not isinstance(note, str):
         return None
     for key in LIST_KEYS:
         obj.setdefault(key, [])
         if not isinstance(obj[key], list):
             return None
+    if not note.strip():
+        if not (quiet_blank_ok and _quiet(obj)):
+            return None
+        note = ""
     obj["note"] = note[:NOTE_MAX]
     details = obj.get("details")
     obj["details"] = details[:DETAILS_MAX] if isinstance(details, str) else ""
     return obj
+
+
+def _quiet(obj: dict) -> bool:
+    entries = obj["entries"]
+    if not entries or not all(isinstance(e, dict) and e.get("verdict") in QUIET_VERDICTS
+                              for e in entries):
+        return False
+    return all(not obj[key] for key in LIST_KEYS if key != "entries")
 
 
 def usage_limit(data: dict | None, stdout: str, stderr: str) -> tuple[bool, float | None]:

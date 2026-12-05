@@ -31,7 +31,7 @@ if mode == "ok":
         "merges": [], "pending_checks": [], "needs_rex": []})})
 if mode == "ok_quiet":
     out({"is_error": False, "num_turns": 2, "session_id": "sess-q", "result": block({
-        "note": "nothing real", "entries": [{"id": i, "verdict": os.environ.get("FAKE_VERDICT", "not_a_failure")}
+        "note": {"blank": "", "spaces": "   "}.get(os.environ.get("FAKE_NOTE", ""), "nothing real"), "entries": [{"id": i, "verdict": os.environ.get("FAKE_VERDICT", "not_a_failure")}
                                             for i in ids]})})
 if mode == "asks":
     out({"is_error": False, "num_turns": 3, "session_id": "sess-a", "result": block({
@@ -111,7 +111,8 @@ def env(tmp_path, monkeypatch):
     # the run's environment is a whitelist: let the fakes' settings through
     monkeypatch.setattr(dispatch, "_ENV_KEEP", dispatch._ENV_KEEP + (
         "FAKE_CLAUDE_PROMPT", "FAKE_CLAUDE_ARGV", "FAKE_CLAUDE_ENV", "FAKE_TG_LOG", "FAKE_CLAUDE_MODE",
-        "FAKE_LIMIT_EPOCH", "FAKE_TURNS", "FAKE_VERDICT", "FAKE_CHILD_PID", "FAKE_NEEDS", "FAKE_CLOSES"))
+        "FAKE_LIMIT_EPOCH", "FAKE_TURNS", "FAKE_VERDICT", "FAKE_CHILD_PID", "FAKE_NEEDS", "FAKE_CLOSES",
+        "FAKE_NOTE"))
     state = tmp_path / "state"
     cfg = load_config(env={"ALERT_WATCH_STATE": str(state), "ALERT_WATCH_TG_SEND": str(tg),
                            "ALERT_WATCH_CLAUDE": str(claude)})
@@ -202,6 +203,18 @@ def test_quiet_result_sends_no_note(env, monkeypatch):
     go(env)
     assert runs(env)[0]["status"] == "ok"
     assert sent(env) == []
+
+
+def test_quiet_result_with_a_blank_note_is_ok_and_silent(env, monkeypatch, capsys):
+    # Run 20261205T183601Z-c22f45 read "sends no note at all" as "leave note blank".
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "ok_quiet")
+    monkeypatch.setenv("FAKE_NOTE", "blank")
+    report(env)
+    go(env)
+    (rec,) = runs(env)
+    assert rec["status"] == "ok" and rec["result"]["note"] == ""
+    assert sent(env) == []
+    assert "left its note blank" in capsys.readouterr().out
 
 
 def test_crash_with_no_output_is_never_replayed(env, monkeypatch):
@@ -1533,3 +1546,16 @@ def test_a_yes_run_that_stops_short_opens_the_ask_again(env, monkeypatch):
     go(env, mode="act")
     assert asks.get(env["state"], a["id"])["status"] == "open"
     assert f"Waiting on you:\n{a['id']}  Set events to MIXED." in sent(env)[0]["text"]
+
+
+def test_a_blank_note_never_answers_rex(env, monkeypatch):
+    # Rex's own message must always get an answer, so a blank note fails the run
+    # even when its verdict is quiet.
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "ok_quiet")
+    monkeypatch.setenv("FAKE_NOTE", "blank")
+    rex_message(env, "is Lagoa fine?")
+    go(env, mode="act")
+    (rec,) = runs(env)
+    assert rec["status"] == "failed" and "no readable result" in rec["reason"]
+    (note,) = sent(env)
+    assert "failed" in note["text"]

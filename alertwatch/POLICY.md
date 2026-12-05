@@ -221,5 +221,6 @@ The first line says what happened. A second or third line only if he needs it. D
 not repeat the ask in the note: the dispatcher adds a "Waiting on you" block with
 each ask and how to answer. Everything else (what
 you saw, what you did with commit SHAs, how you checked it) goes in `details`: Rex
-gets it when he replies "more". A run on a report where nothing changed and nothing
-is needed sends no note at all, so do not write "still waiting" notes for him.
+gets it when he replies "more". Always fill `note` with at least one line. When
+every verdict is `not_a_failure` or `same_as_run` and nothing was done or asked, the
+dispatcher sends no note at all, so do not write "still waiting" notes for him.
