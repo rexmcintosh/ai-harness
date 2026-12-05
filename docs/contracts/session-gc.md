@@ -9,7 +9,9 @@
 **Default mode:** snapshot preserves session work and expires old private snapshot refs; weekly sweep is report-only. The ten-minute snapshot preserves dirty eligible worktree state in private `refs/wip/*`. The Monday sweep classifies orphan branches and writes a report. Canonical lifecycle state is `~/projects/.session-gc/` and the owning Git refs.
 
 Snapshot may create and expire only `refs/wip/*`; `_expire_wip` removes refs whose
-commit timestamp is more than 30 days old. Sweep may read and report only;
+commit timestamp is more than 30 days old. Snapshot skips a worktree whose
+content matches the newest ref for its label, unless that ref is within 2 days of
+expiry (added 2026-12-05). Sweep may read and report only;
 branch deletion requires a separate explicit `--apply`. Neither scheduled
 command may write a worktree, change remote refs, delete Tier C branches, or use
 a fuzzy session-end event.

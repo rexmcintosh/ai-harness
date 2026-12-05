@@ -63,6 +63,9 @@ WIP_PREFIX = "refs/wip/"
 GRACE_SECONDS = 60 * 60           # I5: don't touch branches younger than 1h
 TIER_B_MIN_AGE = 14 * 24 * 3600   # content-merged auto-delete only past 14 days
 WIP_EXPIRE_SECONDS = 30 * 24 * 3600
+# An unchanged tree is re-snapshotted once its newest ref is this close to expiry, so an
+# idle dirty worktree never drops to zero WIP refs when _expire_wip runs.
+WIP_REFRESH_MARGIN = 2 * 24 * 3600
 TELEGRAM_MESSAGE_LIMIT = 4096
 
 def _send_telegram(chat_id: str, message: str) -> bool:
@@ -294,7 +297,8 @@ def cmd_snapshot(args) -> int:
     """Snapshot every dirty claude/* worktree to refs/wip/<branch>/<ts> using a TEMP
     index so the session's own index/HEAD/files are never touched (I1). Dirty
     DETACHED-HEAD session worktrees (no branch to key on) are snapshotted under
-    refs/wip/detached/<short-sha>-<pathdigest>/<ts>."""
+    refs/wip/detached/<short-sha>-<pathdigest>/<ts>. A worktree whose content matches
+    its newest snapshot gets no new ref (refreshed only when that ref nears expiry)."""
     with RunLock():
         ensure_state()
         snapped = 0
@@ -341,6 +345,8 @@ def cmd_snapshot(args) -> int:
                         git(path, "read-tree", "HEAD", env=env)
                         git(path, "add", "-A", env=env)
                         tree = git(path, "write-tree", env=env).strip()
+                        if _wip_unchanged(repo, label, tree):
+                            continue  # same content as the newest snapshot: no new ref
                         stamp = now_utc_stamp()
                         commit = git(
                             path, "commit-tree", tree, "-p", head,
@@ -361,6 +367,30 @@ def cmd_snapshot(args) -> int:
         if snapped and not args.quiet:
             print(f"session-gc: snapshotted {snapped} dirty worktree(s)")
         return 0
+
+
+def _wip_unchanged(repo: str, label: str, tree: str) -> bool:
+    """True when the newest refs/wip/<label>/<ts> ref already holds `tree` and is not
+    near expiry. Only refs exactly one level under the label count, and only the newest
+    (by refname: fixed-width UTC stamps), so content that changes A -> B -> A still gets
+    a new ref. Fails open: any lookup error means "changed", so the caller snapshots."""
+    prefix = f"{WIP_PREFIX}{label}/"
+    try:
+        out = git(repo, "for-each-ref", "--sort=-refname",
+                  "--format=%(refname) %(tree) %(committerdate:unix)", prefix)
+    except GitError:
+        return False
+    for line in out.splitlines():
+        parts = line.split(" ")
+        if len(parts) != 3 or "/" in parts[0][len(prefix):]:
+            continue
+        ref_tree, ts = parts[1], parts[2]
+        try:
+            fresh = int(ts) > time.time() - (WIP_EXPIRE_SECONDS - WIP_REFRESH_MARGIN)
+        except ValueError:
+            return False
+        return ref_tree == tree and fresh
+    return False
 
 
 def _expire_wip(repo: str) -> None:

@@ -26,6 +26,11 @@ for merges done outside that protocol and for abandoned sessions.
     session-gc restore             # list the deletion journal
     session-gc restore BRANCH      # recreate a deleted branch from the journal
 
+`snapshot` writes a new `refs/wip/<branch>/<ts>` ref only when the worktree's content
+differs from the newest ref for that branch. An unchanged worktree gets a fresh ref only
+when its newest one is within 2 days of the 30-day expiry, so it always keeps at least one.
+Existing duplicate refs are not deleted; the 30-day expiry clears them.
+
 State lives in `~/projects/.session-gc/` (`report.md`, `journal.log`, `lock`, optional
 `exclude` = one repo dir-name per line).
 
