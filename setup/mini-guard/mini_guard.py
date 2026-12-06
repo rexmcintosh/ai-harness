@@ -48,7 +48,9 @@ BOOT_GRACE_S = 600          # after the mini boots or the VM starts, give it 10 
 START_COOLDOWN_S = 600      # at least 10 minutes between two starts
 REMIND_S = 6 * 3600
 MAC_DISK_MIN_GB = 10
-VM_DISK_MAX_PCT = 90
+# No alarm for the server's own disk here: the VM watchdog owns it (one voice per
+# problem; on 3 Dec 2026 four jobs messaged Rex about the same full disk). The guest
+# probe still reads it, for last-tick.json and the log.
 
 # How long a problem must last before it becomes an alert (seconds).
 CONFIRM = {
@@ -57,7 +59,6 @@ CONFIRM = {
     "guest": 600,
     "service": 360,
     "tailnet": 600,
-    "vm-disk": 0,
     "mac-disk": 0,
     "battery": 0,
     "lima": 0,
@@ -297,9 +298,6 @@ def problems(obs: dict, in_grace: bool) -> dict:
             if obs["tailnet"] is False:
                 found["tailnet"] = ("The server is fine, but the Mac mini cannot reach it over "
                                     "Tailscale, so your devices may not reach it either.")
-        disk = obs["guest"].get("disk_pct")
-        if disk is not None and disk >= VM_DISK_MAX_PCT:
-            found["vm-disk"] = f"The server's disk is {disk}% full."
     free = obs.get("mac_free_gb")
     if free is not None and free < MAC_DISK_MIN_GB:
         found["mac-disk"] = f"The Mac mini has only {free:.0f} GB of disk left."
@@ -318,24 +316,19 @@ def number(value):
 
 
 def reading(key: str, obs: dict):
-    """The current number behind a disk problem (VM disk % used, Mac GB free), or None."""
-    if key == "vm-disk":
-        guest = obs.get("guest") or {}
-        return number(guest.get("disk_pct"))
+    """The current number behind a disk problem (Mac GB free), or None."""
     if key == "mac-disk":
         return number(obs.get("mac_free_gb"))
     return None
 
 
 def worse(key: str, a, b):
-    """The worse of two readings: more VM disk used, or less Mac disk free."""
+    """The worse of two readings: less Mac disk free."""
     a, b = number(a), number(b)
     if a is None:
         return b
     if b is None:
         return a
-    if key == "vm-disk":
-        return max(a, b)
     if key == "mac-disk":
         return min(a, b)
     return None
@@ -358,11 +351,6 @@ def fixed_text(key: str, inc: dict, obs: dict) -> str:
     base = key.split(":")[0]
     worst = number(inc.get("worst"))  # old or damaged state: say nothing about the peak
     now_value = reading(key, obs)
-    if key == "vm-disk":
-        was = f" (it reached {worst:.0f}%)" if worst is not None else ""
-        if now_value is not None:
-            return f"the server's disk is back to {now_value:.0f}% full{was}."
-        return f"the server's disk alarm cleared, but I have no current reading{was}."
     if key == "mac-disk":
         was = f" (it fell to {worst:.0f} GB)" if worst is not None else ""
         if now_value is not None:
@@ -395,8 +383,6 @@ def judged(key: str, obs: dict, in_grace: bool):
         return running and guest is not None and not in_grace
     if base == "tailnet":
         return running and guest is not None and not in_grace and obs.get("tailnet") is not None
-    if base == "vm-disk":
-        return running and guest is not None and number(guest.get("disk_pct")) is not None
     if base == "mac-disk":
         return obs.get("mac_free_gb") is not None
     if base == "battery":
@@ -512,6 +498,7 @@ def tick(runner: Runner, cfg: dict, t: float, lock_held: bool) -> list:
     save_json(STATE_DIR / "last-tick.json", {
         "time": t, "mode": cfg.get("mode"), "paused": paused, "status": obs["status"],
         "problems": sorted(new_incidents), "not_checked": sorted(not_checked),
+        "vm_disk_pct": number((obs.get("guest") or {}).get("disk_pct")),
         "starts_24h": len(starts)})
     return messages
 

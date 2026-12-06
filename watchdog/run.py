@@ -41,7 +41,7 @@ from .triage import (
     check_service_active,
     triage,
 )
-from . import jev_shadow
+from . import alertwatch_read, jev_shadow
 from .metrics import sum_counter, count_matches, check_budget, parse_count_header, check_rate
 
 # Default to the MAIN checkout so the installed cron job watches production, not
@@ -529,6 +529,64 @@ def _local_epoch(stamp: str) -> float:
     return time.mktime(time.strptime(stamp, "%Y-%m-%d %H:%M:%S"))
 
 
+DISK_DIAGNOSIS_MAX_AGE_S = 12 * 3600
+# The disk check's own name as an alert line shows it: "⚠️ disk: root filesystem
+# ..." (the investigator's message) or "[WARN] disk: ..." (the direct path).
+_DISK_CHECK = re.compile(r"(?:^|\s)disk: ", re.MULTILINE)
+
+
+def _disk_only(text: str) -> bool:
+    """A watchdog alert about the disk check and nothing else: the direct path's
+    "[WARN] <check>:" lines are all disk, or the investigator's "1 issue" message
+    names the disk check."""
+    if not _DISK_CHECK.search(text):
+        return False
+    checks = re.findall(r"(?m)^\[(?:WARN|CRIT)\] (\S+?):", text)
+    if checks:
+        return set(checks) == {"disk"}
+    return bool(re.search(r"Watchdog — 1 issue\b", text))
+
+
+def disk_diagnosis(now_epoch: float, state: Path | None = None) -> str:
+    """What alert-watch already found about the disk, as evidence lines, or "".
+
+    The watchdog owns the server's disk alert (cleanup only logs; mini-guard watches
+    the Mac's own disk). alert-watch looks at each disk page and often names the
+    cause within minutes; on 3 Dec 2026 the watchdog still said "cause unknown"
+    four times after that. So a disk alert carries the newest alert-watch note from
+    a run that looked only at disk-only alerts, every one readable (last 12 hours;
+    a run's note covers all it looked at, so a run with anything else is
+    skipped), and any open ask
+    about the server disk (not one about the Mac mini's)."""
+    lines = []
+    for run in alertwatch_read.recent_runs(now_epoch - DISK_DIAGNOSIS_MAX_AGE_S, state):
+        if (run.note and run.texts and len(run.texts) == run.n_entries
+                and all(_disk_only(t) for t in run.texts.values())):
+            at = time.strftime("%H:%M UTC", time.gmtime(run.ended_at))
+            lines.append(f"alert-watch diagnosis ({at}, run {run.run_id}): "
+                         f"{alertwatch_read.one_line(run.note)}")
+            break
+    for ask in alertwatch_read.open_asks(state):
+        words = " ".join(str(ask.get(k) or "") for k in ("about", "topic", "say"))
+        if re.search(r"\bdisk\b", words, re.IGNORECASE) and not re.search(r"\bmac\b", words, re.IGNORECASE):
+            lines.append(f"alert-watch open ask {ask['id']} ({ask.get('status')}): "
+                         f"{alertwatch_read.one_line(str(ask.get('say') or ask.get('about') or ''), 160)}")
+    return "\n".join(lines)
+
+
+def with_disk_diagnosis(status: CheckStatus, now_epoch: float) -> CheckStatus:
+    if status.level == "ok":
+        return status
+    try:
+        extra = disk_diagnosis(now_epoch)
+    except Exception:  # noqa: BLE001 - context only: the disk alert goes out without it
+        extra = ""
+    if not extra:
+        return status
+    return CheckStatus(status.name, status.level, status.summary,
+                       evidence="\n".join(filter(None, (status.evidence, extra))))
+
+
 def collect(now_epoch: int, prior_metrics: dict | None = None) -> tuple[list[CheckStatus], dict]:
     """Gather every signal into normalized statuses. Returns (statuses, new_metrics).
     Missing optional signals are skipped (not invented as failures)."""
@@ -538,7 +596,7 @@ def collect(now_epoch: int, prior_metrics: dict | None = None) -> tuple[list[Che
     if bebop_log is not None:
         out.append(check_bebop_runs(bebop_log, now_epoch))
 
-    out.append(check_disk(_cmd(["df", "-P", "/"])))
+    out.append(with_disk_diagnosis(check_disk(_cmd(["df", "-P", "/"])), now_epoch))
 
     backup_state = Path(os.environ.get("RESTIC_OFFSITE_STATE")
                         or Path.home() / ".local" / "state" / "restic-offsite")

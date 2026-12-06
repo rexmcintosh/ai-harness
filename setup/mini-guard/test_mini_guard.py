@@ -212,13 +212,32 @@ def test_tailnet_problem_is_separate_and_never_acts():
     assert fake.kicks() == []
 
 
-def test_battery_and_disk_alert_at_once():
+def test_battery_and_mac_disk_alert_at_once():
     fake = Fake()
     fake.batt = "Now drawing from 'UPS Power'\n -Eaton 5E\t64%; discharging"
-    fake.probe = (0, GOOD_PROBE.replace("disk 72%", "disk 93%"))
+    fake.mac_free_kb = 6 * GB
     msgs = run(fake, minutes=0)
     assert any("UPS battery (64% left)" in m for m in msgs)
-    assert any("93% full" in m for m in msgs)
+    assert any("only 6 GB of disk left" in m for m in msgs)
+
+
+def test_the_servers_disk_is_left_to_the_vm_watchdog():
+    """One voice per problem: a full server disk is the VM watchdog's alarm, not the
+    guard's. The guard still records the reading."""
+    fake = Fake()
+    fake.probe = (0, GOOD_PROBE.replace("disk 72%", "disk 97%"))
+    assert run(fake, minutes=0) == []
+    assert run(fake, minutes=10) == []
+    tick = json.loads((g.STATE_DIR / "last-tick.json").read_text())
+    assert tick["problems"] == [] and tick["vm_disk_pct"] == 97
+
+
+def test_an_open_server_disk_incident_from_old_state_is_dropped_quietly():
+    g.save_json(g.STATE_DIR / "state.json", {"incidents": {
+        "vm-disk": {"since": T0 - 600, "alerted": True, "reminded": T0 - 600,
+                    "text": "The server's disk is 97% full.", "worst": 97}}})
+    assert run(Fake(), minutes=0) == []
+    assert json.loads((g.STATE_DIR / "state.json").read_text())["incidents"] == {}
 
 
 def test_broken_lima_status_alerts_after_four_minutes():
@@ -346,23 +365,6 @@ def test_heartbeat_sends_own_client_name(tmp_path, monkeypatch):
 GB = 1024 * 1024
 
 
-def vm_disk(fake, pct):
-    fake.probe = (0, GOOD_PROBE.replace("disk 72%", f"disk {pct}%"))
-
-
-def test_vm_disk_fixed_shows_the_current_reading_and_the_peak():
-    fake = Fake()
-    msgs = []
-    for minute, pct in ((0, 92), (2, 100), (4, 95)):
-        vm_disk(fake, pct)
-        msgs += run(fake, minutes=minute)
-    assert msgs == ["PROBLEM: The server's disk is 92% full."]
-    vm_disk(fake, 81)
-    fixed = run(fake, minutes=72)
-    assert fixed == ["FIXED after 72 min: the server's disk is back to 81% full (it reached 100%)."]
-    assert "is 100% full" not in fixed[0] and "is 95% full" not in fixed[0]
-
-
 def test_mac_disk_fixed_shows_the_current_reading_and_the_low_point():
     fake = Fake()
     msgs = []
@@ -375,20 +377,20 @@ def test_mac_disk_fixed_shows_the_current_reading_and_the_low_point():
     assert fixed == ["FIXED after 38 min: the Mac mini's disk is back to 26 GB free (it fell to 6 GB)."]
 
 
-def test_vm_disk_stays_open_while_the_guest_cannot_be_read():
+def test_mac_disk_stays_open_while_df_cannot_be_read():
     """No reading is not a good reading: the incident carries forward, no FIXED."""
     fake = Fake()
-    vm_disk(fake, 97)
-    assert run(fake, minutes=0) == ["PROBLEM: The server's disk is 97% full."]
-    fake.probe = (255, "")             # the guest stops answering, so no disk reading
+    fake.mac_free_kb = 7 * GB
+    assert run(fake, minutes=0) == ["PROBLEM: The Mac mini has only 7 GB of disk left."]
+    fake.df_rc = 1                     # df fails on the mini, so no disk reading
     assert run(fake, minutes=4) == []
     assert run(fake, minutes=8) == []
     tick = json.loads((g.STATE_DIR / "last-tick.json").read_text())
-    assert "vm-disk" in tick["problems"] and tick["not_checked"] == ["vm-disk"]
-    vm_disk(fake, 97)                  # a reading comes back, still bad: no new PROBLEM
+    assert "mac-disk" in tick["problems"] and tick["not_checked"] == ["mac-disk"]
+    fake.df_rc = 0                     # a reading comes back, still bad: no new PROBLEM
     assert run(fake, minutes=12) == []
-    vm_disk(fake, 80)                  # judged again with a good reading: FIXED, with the number
-    assert run(fake, minutes=14) == ["FIXED after 14 min: the server's disk is back to 80% full (it reached 97%)."]
+    fake.mac_free_kb = 30 * GB         # judged again with a good reading: FIXED, with the number
+    assert run(fake, minutes=14) == ["FIXED after 14 min: the Mac mini's disk is back to 30 GB free (it fell to 7 GB)."]
 
 
 def _alerted(fake, key_minutes):
@@ -474,29 +476,23 @@ def test_battery_fixed_names_the_problem():
 def test_fixed_works_with_old_state_that_has_no_peak():
     """The live state.json holds incidents saved before the peak was stored."""
     g.save_json(g.STATE_DIR / "state.json", {"incidents": {
-        "vm-disk": {"since": T0 - 600, "alerted": True, "reminded": T0 - 600,
-                    "text": "The server's disk is 100% full."},
         "mac-disk": {"since": T0 - 600, "alerted": True, "reminded": T0 - 600,
                      "text": "The Mac mini has only 6 GB of disk left.", "worst": "bad"}}})
     fixed = run(Fake(), minutes=0)
-    assert sorted(fixed) == [
-        "FIXED after 10 min: the Mac mini's disk is back to 38 GB free.",
-        "FIXED after 10 min: the server's disk is back to 72% full.",
-    ]
+    assert fixed == ["FIXED after 10 min: the Mac mini's disk is back to 38 GB free."]
 
 
 def test_fixed_text_survives_damaged_keys_and_readings():
     assert g.fixed_text("service", {}, {}) == "service is OK again."
     assert g.fixed_text("service:t3", {}, {}) == "T3 Code answers on the server again."
-    assert g.worse("vm-disk", 95, "72") == 95
+    assert g.worse("mac-disk", 9, "72") == 9
     assert g.worse("mac-disk", float("nan"), 6.0) == 6.0
     assert g.worse("mac-disk", -3, 6.0) == 6.0
     assert g.worse("battery", 1, 2) is None
     assert g.fixed_text("mac-disk", {"worst": 6.2}, {"mac_free_gb": None}) == \
         "the Mac mini's disk alarm cleared, but I have no current reading (it fell to 6 GB)."
-    obs = {"guest": {"disk_pct": "81"}}
-    assert g.fixed_text("vm-disk", {"worst": 100}, obs) == \
-        "the server's disk alarm cleared, but I have no current reading (it reached 100%)."
+    assert g.fixed_text("mac-disk", {"worst": 6.2}, {"mac_free_gb": "30"}) == \
+        "the Mac mini's disk alarm cleared, but I have no current reading (it fell to 6 GB)."
 
 
 def test_an_unconfirmed_problem_is_not_carried_through_an_outage():
