@@ -27,6 +27,7 @@ from .triage import (
     check_backup,
     check_btmm_catalogue,
     check_bebop_runs,
+    SPLASH_RUN_BANNER,
     check_cron_log,
     check_disk,
     check_log_coverage,
@@ -119,12 +120,21 @@ RUN_MAX_AGE_H = {
     # (1.5h on the autumn change day, 3.5h on the spring one)
     "meettrack-coverage": 26,
 }
+# Logs whose runs start with a known line (label -> regex): after the last finished
+# run, that line alone is a run still going. The splash_poller jobs print their
+# code_version.py banner first (since 3 Dec 2026); the 07:00 poll landed between
+# the coverage run's banner and its summary (3 to 6 Dec). Only a log with a
+# RUN_MAX_AGE_H limit may opt in: a run that hangs after its banner is that rule's.
+RUN_START = {
+    "meettrack-coverage": SPLASH_RUN_BANNER,
+}
 SERVICES = ["tailscaled"]
 
 
 def cron_log_status(label: str, text: str) -> CheckStatus:
     """The cron-log rule for one log: alerts and the Jev shadow both use it."""
-    return check_cron_log(label, text, run_end=RUN_END.get(label))
+    return check_cron_log(label, text, run_end=RUN_END.get(label),
+                          run_start=RUN_START.get(label))
 
 
 def cron_status(label: str, text: str, now_epoch: float) -> CheckStatus:

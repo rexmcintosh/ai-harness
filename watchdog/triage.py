@@ -362,6 +362,17 @@ _JSON_EMPTY_COUNTER = re.compile(
 # (strip_json_data_lists lives in jev.redact: the Jev shadow cuts the same lists before sending.)
 
 
+# The first line of every splash_poller cron run (its code_version.py banner, since
+# 3 Dec 2026): `[<time>] [<job>] code <short commit>[+dirty|+unchecked] <folder>`.
+# A `run_start` for check_cron_log (watchdog/run.py opts a log in). It only says
+# a run has started, so after a log's last finished run it is not "a run did not
+# finish": a poll can land between it and the run's last line. A run that crashes
+# after it still prints its traceback there, and one that hangs is the run-age
+# rule's case. Exact lines only: any other or changed line still warns.
+SPLASH_RUN_BANNER = re.compile(
+    r"\[[^\]\n]+\] \[[\w-]+\] code (?:[0-9a-f]{4,40}(?:\+dirty|\+unchecked)?|unknown) /\S+")
+
+
 def _outcome_text(line: str) -> str:
     return _JSON_EMPTY_COUNTER.sub("", strip_json_data_lists(line))
 
@@ -381,7 +392,7 @@ def _after_last_run_end(log_text: str, run_end) -> str | None:
 
 
 def check_cron_log(name: str, log_text: str, *, tail_lines: int = 50,
-                   run_end=None) -> CheckStatus:
+                   run_end=None, run_start=None) -> CheckStatus:
     """Scan the tail of a cron log for error markers. Tail-only so an old, since-
     resolved error doesn't fire forever.
 
@@ -391,7 +402,11 @@ def check_cron_log(name: str, log_text: str, *, tail_lines: int = 50,
     Then only the text after its last match (all of it, with no match) counts,
     however long: a crash stops counting once a later run finishes, even while
     it is still in the last `tail_lines`. Any other line there also warns: a run
-    that did not finish, or lines that no longer fit the pattern."""
+    that did not finish, or lines that no longer fit the pattern.
+
+    `run_start` (a compiled regex, used only with `run_end`) is a run's first line:
+    when it fully matches the only line there, that run is still going, not a
+    warning. Two starts there (one run never finished) still warn."""
     if run_end is None:
         tail = log_text.splitlines()[-tail_lines:]
     else:
@@ -399,6 +414,9 @@ def check_cron_log(name: str, log_text: str, *, tail_lines: int = 50,
         tail = (log_text if rest is None else rest).splitlines()
     hits = [ln for ln in tail if _ERROR_MARKERS.search(_outcome_text(ln))]
     unfinished = [ln for ln in tail if ln.strip()] if run_end is not None else []
+    if (run_start is not None and len(unfinished) == 1
+            and run_start.fullmatch(unfinished[0])):
+        unfinished = []                                  # a run still going
     if unfinished and not hits:
         return CheckStatus(f"cron:{name}", "warn",
                            f"{len(unfinished)} line(s) in the {name} log after its last "
