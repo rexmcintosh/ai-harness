@@ -658,3 +658,14 @@ def test_coverage_banner_does_not_hide_a_crash_or_a_stray_line():
     assert _cov(_cov_run(5) + _COV_BANNER.rstrip("\n") + " oops\n").level == "warn"
     assert _cov(_cov_run(5) + "[2026-12-06T07:00:01+00:00] [coverage] code 47a469f /\n").level == "warn"
     assert _cov(_cov_run(5) + "[2026-12-06T07:00:01+00:00] [coverage] code main /x\n").level == "warn"
+
+
+def test_a_banner_counts_as_a_run_start_only_in_logs_that_opt_in():
+    from watchdog.run import RUN_END, RUN_START
+    from watchdog.triage import check_cron_log
+    log = _cov_run(5) + _COV_BANNER
+    rule = RUN_END["meettrack-coverage"]
+    assert check_cron_log("other-job", log, run_end=rule).level == "warn"     # default: warns
+    assert check_cron_log("other-job", log, run_end=rule,
+                          run_start=RUN_START["meettrack-coverage"]).level == "ok"
+    assert set(RUN_START) <= set(RUN_END)
