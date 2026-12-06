@@ -633,3 +633,26 @@ def test_no_log_is_read_for_the_shadow_when_there_is_no_key(monkeypatch, tmp_pat
     monkeypatch.setattr(run, "shadow_logs", lambda monitors: reads.append(1) or [])
     run.main([])
     assert reads == []
+
+
+_COV_BANNER = "[2026-12-06T07:00:01+00:00] [coverage] code 47a469f /home/dev/projects/splash_poller\n"
+
+
+def test_coverage_run_in_progress_after_its_banner_is_not_unfinished():
+    # 6 Dec 2026: the 07:00 watchdog poll read the log between a run's banner line
+    # (splash_poller code_version.py, since 3 Dec) and its summary line, four days running.
+    assert _cov(_cov_run(5) + _COV_BANNER).level == "ok"
+    assert _cov(_cov_run(5) + _COV_BANNER + _cov_run(6)).level == "ok"
+    for mark in ("+dirty", "+unchecked"):
+        assert _cov(_cov_run(5) + _COV_BANNER.replace("47a469f", "47a469f" + mark)).level == "ok"
+    assert _cov(_cov_run(5) + "[2026-12-06T07:00:01+00:00] [coverage] code unknown "
+                "/home/dev/projects/splash_poller\n").level == "ok"
+
+
+def test_coverage_banner_does_not_hide_a_crash_or_a_stray_line():
+    st = _cov(_cov_run(5) + _COV_BANNER + _COV_CRASH)
+    assert st.level == "warn" and "522 Server Error" in st.evidence
+    st = _cov(_cov_run(5) + _COV_BANNER + "something new\n")
+    assert st.level == "warn" and st.evidence == "something new"
+    # a banner-looking line with extra words is not the banner
+    assert _cov(_cov_run(5) + _COV_BANNER.rstrip("\n") + " oops\n").level == "warn"

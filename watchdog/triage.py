@@ -362,6 +362,16 @@ _JSON_EMPTY_COUNTER = re.compile(
 # (strip_json_data_lists lives in jev.redact: the Jev shadow cuts the same lists before sending.)
 
 
+# The first line of every splash_poller cron run (its code_version.py banner, since
+# 3 Dec 2026): `[<time>] [<job>] code <short commit>[+dirty|+unchecked] <folder>`.
+# It only says a run has started, so after a log's last finished run it is not
+# "a run did not finish": a poll can land between it and the run's last line. A run
+# that crashes after it still prints its traceback there, and one that hangs is the
+# run-age rule's case.
+_RUN_BANNER = re.compile(
+    r"\[[^\]\n]+\] \[[\w-]+\] code (?:[0-9a-f]{4,40}(?:\+dirty|\+unchecked)?|unknown) /\S*")
+
+
 def _outcome_text(line: str) -> str:
     return _JSON_EMPTY_COUNTER.sub("", strip_json_data_lists(line))
 
@@ -391,14 +401,16 @@ def check_cron_log(name: str, log_text: str, *, tail_lines: int = 50,
     Then only the text after its last match (all of it, with no match) counts,
     however long: a crash stops counting once a later run finishes, even while
     it is still in the last `tail_lines`. Any other line there also warns: a run
-    that did not finish, or lines that no longer fit the pattern."""
+    that did not finish, or lines that no longer fit the pattern. A run's start
+    banner (_RUN_BANNER) alone there is a run still going, not a warning."""
     if run_end is None:
         tail = log_text.splitlines()[-tail_lines:]
     else:
         rest = _after_last_run_end(log_text, run_end)
         tail = (log_text if rest is None else rest).splitlines()
     hits = [ln for ln in tail if _ERROR_MARKERS.search(_outcome_text(ln))]
-    unfinished = [ln for ln in tail if ln.strip()] if run_end is not None else []
+    unfinished = ([ln for ln in tail if ln.strip() and not _RUN_BANNER.fullmatch(ln)]
+                  if run_end is not None else [])
     if unfinished and not hits:
         return CheckStatus(f"cron:{name}", "warn",
                            f"{len(unfinished)} line(s) in the {name} log after its last "
