@@ -173,8 +173,28 @@ read. The 30-minute watchdog's full-table counts are now planner estimates
   RESOLVED, CLOSED. Database lines first.
 - De-duplicated by expectation id. A NEW alert goes out once; after that only
   reminders.
+- Two misses in a row before NEW (`confirm_misses`, default 2, since 6 Dec
+  2026): a meet missed on one 5-minute run and met on the next is never
+  announced. The alert's clock starts at the first miss. Database checks are
+  exempt (the evaluator already waits for two failed probes). A run where the
+  database or registry could not be read does not reset the count. On 29 Nov this
+  removes Coruche's NEW 10:45 / RESOLVED 10:50 pair; two separate misses with
+  a one-run gap (6 Dec, 11707) are still two incidents.
 - Reminders while the problem persists: crit every 60 min (was 30 until 2026-10-11), warn every 60 min,
   start lists every 6 h. A severity rise reminds at once.
+- Held while alert-watch holds the cause (since 6 Dec 2026): no reminders for
+  a meet and kind that an open or approved alert-watch ask
+  covers (the ask's run answered this alert with `needs_rex`, the ask's own
+  words name the meet, by id or name, and the incident opened before the ask), or that an alert-watch run
+  diagnosed the same Lisbon day after the incident opened, in a message that
+  held that one meet alert and nothing else (verdict `needs_rex`,
+  `not_a_failure` or `same_as_run`; never `fixed`). A severity rise, or a late
+  event that was not late at the last message ("newly late: event 8"), still
+  reminds. When the ask closes and it is still missing, reminders resume.
+  Read-only from `~/.local/state/alert-watch` (`watchdog/alertwatch_read.py`);
+  unreadable records mute nothing. The 22:00 CLOSED still goes out: it ends
+  what Rex was told. On the 5-6 Dec Lagoa case (ask A9) this is NEW, CLOSED and
+  RESOLVED, against eight messages before.
 - `results:*` reminders are progress-aware (from the change after the 7 Nov
   2026 alerts): no reminder
   while a late event gains results or the writer writes any result for the
@@ -188,7 +208,12 @@ read. The 30-minute watchdog's full-table counts are now planner estimates
 - Racing-window expectations alert only 08:00-22:00 Lisbon. If one is still
   open at 22:00 (missed, or not judged or not due at that moment), one CLOSED
   line says so and the reminders stop. If it is still
-  wrong tomorrow, tomorrow's id alerts anew.
+  wrong tomorrow, tomorrow's id alerts anew, unless nothing changed since the
+  CLOSED (results checks that were missed at the close: a progress time that
+  shows no result written since, no event late that was not late then, and not more severe;
+  remembered for 36 h). Then it is the same problem: it reopens
+  silently under the new id, keeps its first-missed time, and reminds on the
+  usual interval.
 - `always` expectations (database, start lists) alert at any hour.
 - An open alert whose expectation is no longer produced (meet finished, left
   the window) is CLOSED with one line. Nothing is closed or resolved while the

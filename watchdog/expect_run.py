@@ -37,7 +37,8 @@ import tomllib
 from .expectations import (Snapshot, _thin, evaluate, hm_day, in_racing_window, iso_epoch,
                            is_splash, make_config, meet_zone, meets_id, valid_sid,
                            writer_lines, _zone)
-from .expect_alerts import POLICY_DEFAULTS, plan, render, render_short
+from . import alertwatch_read
+from .expect_alerts import POLICY_DEFAULTS, notice_keys, notice_meets, plan, render, render_short
 from .expect_investigate import Probes, investigate, write_investigation
 
 BASE = Path(os.environ.get("WATCHDOG_BASE", "/home/dev/projects/ai-harness"))
@@ -371,6 +372,68 @@ def real_probes(urls=None) -> Probes:
 
 
 # ---------------------------------------------------------------------------
+# what alert-watch already holds (read-only; fails open)
+# ---------------------------------------------------------------------------
+
+# Verdicts that mean alert-watch found the cause and either handed Rex a step
+# (needs_rex), found nothing to fix (not_a_failure) or matched an earlier run
+# (same_as_run). "fixed" and "live_step" never mute: if the alert is still
+# open, the fix did not take.
+MUTE_VERDICTS = ("needs_rex", "not_a_failure", "same_as_run")
+_NOTICE_HEADS = re.compile(r"(?m)^\[(?:CRIT|WARN|OK|--)\] ")
+DIAGNOSIS_MAX_AGE_S = 24 * 3600
+ASK_RUN_MAX_AGE_S = 3 * 86400      # an ask lives at most 48 h (ask_max_age_s)
+
+
+def alertwatch_covers(now: float, state=None) -> list:
+    """(kind, registry key, day, since) for each meet alert alert-watch holds:
+    - an open or approved ask about that meet: made by a run that answered that
+      alert with needs_rex, and whose own words name the meet (its id or name),
+      so one ask never covers another meet the same run looked at. Any day,
+      until the ask closes, for an incident that opened before the ask;
+    - a run that diagnosed that alert (MUTE_VERDICTS) in the last day, in a
+      message about that one meet alert alone: that Lisbon day only, and only
+      for an incident that opened before the run."""
+    try:
+        return _covers(now, state)
+    except Exception:                    # noqa: BLE001 - damaged records never block an alert
+        return []
+
+
+def _covers(now: float, state) -> list:
+    runs = alertwatch_read.recent_runs(now - ASK_RUN_MAX_AGE_S, state)
+    asks = alertwatch_read.open_asks(state)
+    tz = _zone("Europe/Lisbon")
+    by_id = {r.run_id: r for r in runs}
+    covers = []
+    for ask in asks:
+        made = ask.get("created_at")
+        if isinstance(made, bool) or not isinstance(made, (int, float)) or made != made:
+            continue                     # no time: cannot tell which incident it is about
+        run_id = ask.get("run_id")
+        run = by_id.get(run_id) if isinstance(run_id, str) else None
+        words = " ".join(str(ask.get(k) or "") for k in ("about", "topic", "say", "step")).lower()
+        for eid, text in (run.texts.items() if run else ()):
+            if run.verdicts.get(eid) != "needs_rex":
+                continue
+            covers += [(kind, sid, None, float(made)) for kind, sid, name in notice_meets(text)
+                       if re.search(rf"\b{re.escape(sid.lower())}\b", words)
+                       or (name and re.search(rf"\b{re.escape(name.lower())}\b", words))]
+    for run in runs:
+        if run.ended_at < now - DIAGNOSIS_MAX_AGE_S:
+            continue
+        day = datetime.fromtimestamp(run.ended_at, tz=tz).date().isoformat()
+        for eid, text in run.texts.items():
+            meets = notice_keys(text)
+            # A verdict is about the whole message: it covers a meet only when
+            # the message held that one meet alert and no other line of any kind.
+            if (run.verdicts.get(eid) in MUTE_VERDICTS and len(meets) == 1
+                    and len(_NOTICE_HEADS.findall(text)) == 1):
+                covers += [(kind, sid, day, run.ended_at) for kind, sid in meets]
+    return covers
+
+
+# ---------------------------------------------------------------------------
 # sending
 # ---------------------------------------------------------------------------
 
@@ -400,12 +463,14 @@ def tg_send(text: str, timeout: float = 60, capture: str | None = None) -> str:
 # ---------------------------------------------------------------------------
 
 def run_once(now: float, cfg: dict, run_cfg: dict, state: dict, snap: Snapshot, *,
-             probes: Probes, sender, inv_dir: Path, dry_run: bool = False) -> dict:
+             probes: Probes, sender, inv_dir: Path, dry_run: bool = False,
+             covers=()) -> dict:
     """Pure-ish core of a run, with every effect injected. Returns
-    {"expectations", "notices", "text", "state", "delivery", "investigations"}."""
+    {"expectations", "notices", "text", "state", "delivery", "investigations"}.
+    `covers`: what alert-watch already holds (alertwatch_covers)."""
     exps, mem = evaluate(snap, cfg, state.get("memory"))
     racing = in_racing_window(now, {**cfg})
-    notices, alerts = plan(exps, state.get("alerts") or {}, now, run_cfg, racing)
+    notices, alerts = plan(exps, state.get("alerts") or {}, now, run_cfg, racing, covers)
     by_id = {e.id: e for e in exps}
     written = []
     budget = int(run_cfg.get("max_investigations", 3))
@@ -582,7 +647,8 @@ def main(argv=None) -> int:
         result = run_once(now, cfg, run_cfg, state, snap, probes=real_probes(urls),
                           sender=lambda t, full=None: tg_send(t, run_cfg.get("send_timeout_s", 60),
                                                               capture=full),
-                          inv_dir=log_dir / "investigations", dry_run=dry_run)
+                          inv_dir=log_dir / "investigations", dry_run=dry_run,
+                          covers=alertwatch_covers(now))
         if dry_run:
             print(format_dry_run(result, now))
             return 0
