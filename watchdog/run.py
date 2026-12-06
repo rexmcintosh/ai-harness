@@ -122,11 +122,11 @@ RUN_MAX_AGE_H = {
 }
 # Logs whose runs start with a known line (label -> regex): after the last finished
 # run, that line alone is a run still going. The splash_poller jobs print their
-# code_version.py banner first (since 3 Dec 2026); the 07:00 poll used to land
-# between the coverage run's banner and its summary.
+# code_version.py banner first (since 3 Dec 2026); the 07:00 poll landed between
+# the coverage run's banner and its summary (3 to 6 Dec). Only a log with a
+# RUN_MAX_AGE_H limit may opt in: a run that hangs after its banner is that rule's.
 RUN_START = {
     "meettrack-coverage": SPLASH_RUN_BANNER,
-    "meettrack-discover": SPLASH_RUN_BANNER,
 }
 SERVICES = ["tailscaled"]
 

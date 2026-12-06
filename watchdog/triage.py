@@ -364,7 +364,7 @@ _JSON_EMPTY_COUNTER = re.compile(
 
 # The first line of every splash_poller cron run (its code_version.py banner, since
 # 3 Dec 2026): `[<time>] [<job>] code <short commit>[+dirty|+unchecked] <folder>`.
-# A `run_start` for check_cron_log (watchdog/run.py opts its logs in). It only says
+# A `run_start` for check_cron_log (watchdog/run.py opts a log in). It only says
 # a run has started, so after a log's last finished run it is not "a run did not
 # finish": a poll can land between it and the run's last line. A run that crashes
 # after it still prints its traceback there, and one that hangs is the run-age
@@ -405,16 +405,18 @@ def check_cron_log(name: str, log_text: str, *, tail_lines: int = 50,
     that did not finish, or lines that no longer fit the pattern.
 
     `run_start` (a compiled regex, used only with `run_end`) is a run's first line:
-    a line there that it fully matches is a run still going, not a warning."""
+    when it fully matches the only line there, that run is still going, not a
+    warning. Two starts there (one run never finished) still warn."""
     if run_end is None:
         tail = log_text.splitlines()[-tail_lines:]
     else:
         rest = _after_last_run_end(log_text, run_end)
         tail = (log_text if rest is None else rest).splitlines()
     hits = [ln for ln in tail if _ERROR_MARKERS.search(_outcome_text(ln))]
-    unfinished = ([ln for ln in tail if ln.strip()
-                   and not (run_start is not None and run_start.fullmatch(ln))]
-                  if run_end is not None else [])
+    unfinished = [ln for ln in tail if ln.strip()] if run_end is not None else []
+    if (run_start is not None and len(unfinished) == 1
+            and run_start.fullmatch(unfinished[0])):
+        unfinished = []                                  # a run still going
     if unfinished and not hits:
         return CheckStatus(f"cron:{name}", "warn",
                            f"{len(unfinished)} line(s) in the {name} log after its last "
