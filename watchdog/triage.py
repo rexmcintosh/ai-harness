@@ -369,7 +369,7 @@ _JSON_EMPTY_COUNTER = re.compile(
 # that crashes after it still prints its traceback there, and one that hangs is the
 # run-age rule's case.
 _RUN_BANNER = re.compile(
-    r"\[[^\]\n]+\] \[[\w-]+\] code (?:[0-9a-f]{4,40}(?:\+dirty|\+unchecked)?|unknown) /\S*")
+    r"\[[^\]\n]+\] \[[\w-]+\] code (?:[0-9a-f]{4,40}(?:\+dirty|\+unchecked)?|unknown) /\S+")
 
 
 def _outcome_text(line: str) -> str:

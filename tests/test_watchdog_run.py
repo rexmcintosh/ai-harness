@@ -656,3 +656,5 @@ def test_coverage_banner_does_not_hide_a_crash_or_a_stray_line():
     assert st.level == "warn" and st.evidence == "something new"
     # a banner-looking line with extra words is not the banner
     assert _cov(_cov_run(5) + _COV_BANNER.rstrip("\n") + " oops\n").level == "warn"
+    assert _cov(_cov_run(5) + "[2026-12-06T07:00:01+00:00] [coverage] code 47a469f /\n").level == "warn"
+    assert _cov(_cov_run(5) + "[2026-12-06T07:00:01+00:00] [coverage] code main /x\n").level == "warn"
