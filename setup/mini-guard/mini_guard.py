@@ -13,7 +13,9 @@ Rules (version 1):
   outage alerts. An expired pause is removed and reported.
 - Mode "observe" (the default) alerts but never acts. Mode "start" may start the VM.
 - Messages only when something changes, one reminder every 6 hours, and a "fixed"
-  message when it clears.
+  message when it clears. A problem whose check could not run this tick (guest hung,
+  VM stopped or starting, a command failed) stays open unchanged: no reading is not a
+  good reading, so it is judged again when a reading comes back.
 
 Commands: tick | status | pause MINUTES [REASON] | resume | test-alert
 """
@@ -46,7 +48,9 @@ BOOT_GRACE_S = 600          # after the mini boots or the VM starts, give it 10 
 START_COOLDOWN_S = 600      # at least 10 minutes between two starts
 REMIND_S = 6 * 3600
 MAC_DISK_MIN_GB = 10
-VM_DISK_MAX_PCT = 90
+# No alarm for the server's own disk here: the VM watchdog owns it (one voice per
+# problem; on 3 Dec 2026 four jobs messaged Rex about the same full disk). The guest
+# probe still reads it, for last-tick.json and the log.
 
 # How long a problem must last before it becomes an alert (seconds).
 CONFIRM = {
@@ -55,7 +59,6 @@ CONFIRM = {
     "guest": 600,
     "service": 360,
     "tailnet": 600,
-    "vm-disk": 0,
     "mac-disk": 0,
     "battery": 0,
     "lima": 0,
@@ -295,9 +298,6 @@ def problems(obs: dict, in_grace: bool) -> dict:
             if obs["tailnet"] is False:
                 found["tailnet"] = ("The server is fine, but the Mac mini cannot reach it over "
                                     "Tailscale, so your devices may not reach it either.")
-        disk = obs["guest"].get("disk_pct")
-        if disk is not None and disk >= VM_DISK_MAX_PCT:
-            found["vm-disk"] = f"The server's disk is {disk}% full."
     free = obs.get("mac_free_gb")
     if free is not None and free < MAC_DISK_MIN_GB:
         found["mac-disk"] = f"The Mac mini has only {free:.0f} GB of disk left."
@@ -316,24 +316,19 @@ def number(value):
 
 
 def reading(key: str, obs: dict):
-    """The current number behind a disk problem (VM disk % used, Mac GB free), or None."""
-    if key == "vm-disk":
-        guest = obs.get("guest") or {}
-        return number(guest.get("disk_pct"))
+    """The current number behind a disk problem (Mac GB free), or None."""
     if key == "mac-disk":
         return number(obs.get("mac_free_gb"))
     return None
 
 
 def worse(key: str, a, b):
-    """The worse of two readings: more VM disk used, or less Mac disk free."""
+    """The worse of two readings: less Mac disk free."""
     a, b = number(a), number(b)
     if a is None:
         return b
     if b is None:
         return a
-    if key == "vm-disk":
-        return max(a, b)
     if key == "mac-disk":
         return min(a, b)
     return None
@@ -356,11 +351,6 @@ def fixed_text(key: str, inc: dict, obs: dict) -> str:
     base = key.split(":")[0]
     worst = number(inc.get("worst"))  # old or damaged state: say nothing about the peak
     now_value = reading(key, obs)
-    if key == "vm-disk":
-        was = f" (it reached {worst:.0f}%)" if worst is not None else ""
-        if now_value is not None:
-            return f"the server's disk is back to {now_value:.0f}% full{was}."
-        return f"the server's disk alarm cleared, but I have no current reading{was}."
     if key == "mac-disk":
         was = f" (it fell to {worst:.0f} GB)" if worst is not None else ""
         if now_value is not None:
@@ -372,6 +362,32 @@ def fixed_text(key: str, inc: dict, obs: dict) -> str:
             name = SERVICES.get(service, (service, 0))[0]
             return f"{name} answers on the server again."
     return CLEARED.get(base, f"{key} is OK again.")
+
+
+def judged(key: str, obs: dict, in_grace: bool):
+    """Did this tick's checks judge `key`? True: its check ran, so a missing key means it
+    cleared. False: its check could not run (guest hung, VM stopped or starting, a
+    command failed), so the open incident carries forward unchanged. None: no check
+    makes this key any more (old state), so the incident is dropped without a message."""
+    base = key.split(":")[0]
+    status = obs.get("status")
+    running = status == "Running"
+    guest = obs.get("guest")
+    if base == "vm-stopped":
+        return status != "Unknown"          # limactl failed: no status reading
+    if base == "vm-status":
+        return True                          # a bad status is itself this problem
+    if base == "guest":
+        return running and not in_grace
+    if base == "service":
+        return running and guest is not None and not in_grace
+    if base == "tailnet":
+        return running and guest is not None and not in_grace and obs.get("tailnet") is not None
+    if base == "mac-disk":
+        return obs.get("mac_free_gb") is not None
+    if base == "battery":
+        return obs.get("power") is not None
+    return None
 
 
 def confirm_s(key: str) -> int:
@@ -450,14 +466,28 @@ def tick(runner: Runner, cfg: dict, t: float, lock_held: bool) -> list:
             messages.append(f"STILL A PROBLEM after {hours:.0f} h: {text}")
             inc["reminded"] = t
         new_incidents[key] = inc
+    not_checked = []
     for key, inc in incidents.items():
-        if key not in new_incidents and inc.get("alerted"):
+        if key in new_incidents:
+            continue
+        seen = judged(key, obs, in_grace)
+        if seen is None:
+            log(f"dropped incident {key}: no check makes it any more")
+            continue
+        if not seen:
+            if inc.get("alerted"):
+                new_incidents[key] = inc   # no reading this tick: judge it again when one comes back
+                not_checked.append(key)
+            # not yet alerted: forget it (no blip either); a later bad reading
+            # starts its confirm delay afresh
+            continue
+        if inc.get("alerted"):
             if paused and outage_key(key):
                 new_incidents[key] = inc   # judge it again after the pause
                 continue
             minutes = (t - inc["since"]) / 60
             messages.append(f"FIXED after {minutes:.0f} min: {fixed_text(key, inc, obs)}")
-        elif key not in new_incidents and not inc.get("alerted"):
+        else:
             blips = state.get("blips", 0) + 1
             state["blips"] = blips
 
@@ -467,7 +497,9 @@ def tick(runner: Runner, cfg: dict, t: float, lock_held: bool) -> list:
     save_json(STATE_DIR / "state.json", state)
     save_json(STATE_DIR / "last-tick.json", {
         "time": t, "mode": cfg.get("mode"), "paused": paused, "status": obs["status"],
-        "problems": sorted(new_incidents), "starts_24h": len(starts)})
+        "problems": sorted(new_incidents), "not_checked": sorted(not_checked),
+        "vm_disk_pct": number((obs.get("guest") or {}).get("disk_pct")),
+        "starts_24h": len(starts)})
     return messages
 
 

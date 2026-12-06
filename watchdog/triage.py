@@ -391,6 +391,62 @@ def _after_last_run_end(log_text: str, run_end) -> str | None:
     return None if last is None else log_text[last.end():]
 
 
+# Meet-file lines that are normal before a meet starts (the MeetTrack entries job,
+# ingest_entries.cron.log). The host posts entry and start lists late, so a 404 on
+# one of its PDFs, the "pre-seed incomplete ... will retry" summary that counts
+# those 404s, and a file the job itself rejected as another meet's are not news
+# until the meet's start date. 2 Dec 2026: two pages for Lagoa, three days early.
+# Exact shapes only; a write error or any other status code still pages.
+_SR_URL = re.compile(r"live\.swimrankings\.net/(?:(\d{3,8})/|meets/(\d{1,4})/(\d{1,4})/docs/)")
+_FILE_404 = re.compile(r"^\s*\[(?:ingest )?warn\] \S+: 404 Client Error: Not Found for url: \S+\s*$")
+_PRESEED = re.compile(r"^\s*\[entries error\] sr-(?P<sid>\d{3,8}): EntryList pre-seed incomplete: "
+                      r"read \d+ of \d+ \(failed (?P<failed>\d+), rejected \d+, write errors 0\); will retry\s*$")
+_REJECTED = re.compile(r"^\s*\[error\] \w+: dated \d{4}-\d\d-\d\d \(.*\), outside the meet's dates "
+                       r"(?P<start>\d{4}-\d\d-\d\d)\.\.\d{4}-\d\d-\d\d: another meet's file; "
+                       r"rejected, nothing written for it\s*$")
+
+
+def premeet_sids(line: str) -> set:
+    """The swimrankings meet ids a 404 or pre-seed line names (empty for other lines)."""
+    if _FILE_404.match(line):
+        return {a or b + c for a, b, c in _SR_URL.findall(line)}
+    m = _PRESEED.match(line)
+    return {m.group("sid")} if m else set()
+
+
+def quiet_premeet_lines(log_text: str, start_dates: dict, today: str) -> tuple[str, int]:
+    """(the log without its normal pre-meet lines, how many were taken out).
+
+    `start_dates` maps a meet id to its start date (YYYY-MM-DD) and `today` is the
+    Lisbon date. A line is taken out only when every meet it names starts after
+    `today`; a meet with no known start date keeps its lines (they page as before)."""
+    lines = log_text.splitlines()
+    # A pre-seed summary is quiet only when every read it counts as failed is a
+    # 404 line for that meet's entry lists in this same text: a 500 or a parse
+    # failure among them keeps it (and its own lines) paging.
+    entry_404s: dict = {}
+    for line in lines:
+        if _FILE_404.match(line) and "EntryList" in line:
+            for sid in premeet_sids(line):
+                entry_404s[sid] = entry_404s.get(sid, 0) + 1
+    kept, quiet = [], 0
+    for line in lines:
+        m = _REJECTED.match(line)
+        if m:
+            early = today < m.group("start")
+        else:
+            sids = premeet_sids(line)
+            early = bool(sids) and all(str(start_dates.get(sid) or "")[:10] > today for sid in sids)
+            pre = _PRESEED.match(line)
+            if early and pre and int(pre.group("failed")) > entry_404s.get(pre.group("sid"), 0):
+                early = False
+        if early:
+            quiet += 1
+        else:
+            kept.append(line)
+    return "\n".join(kept), quiet
+
+
 def check_cron_log(name: str, log_text: str, *, tail_lines: int = 50,
                    run_end=None, run_start=None) -> CheckStatus:
     """Scan the tail of a cron log for error markers. Tail-only so an old, since-

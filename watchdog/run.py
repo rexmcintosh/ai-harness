@@ -20,6 +20,9 @@ from pathlib import Path
 import tomllib
 
 from .triage import (
+    _lisbon,
+    premeet_sids,
+    quiet_premeet_lines,
     CheckStatus,
     LEVELS,
     check_ads_pull,
@@ -41,7 +44,7 @@ from .triage import (
     check_service_active,
     triage,
 )
-from . import jev_shadow
+from . import alertwatch_read, jev_shadow
 from .metrics import sum_counter, count_matches, check_budget, parse_count_header, check_rate
 
 # Default to the MAIN checkout so the installed cron job watches production, not
@@ -360,12 +363,24 @@ def collect_metrics(now_epoch: int, prior_metrics: dict) -> tuple[list[CheckStat
                 mkey = f"sb:{table}"
                 prev_rec = prior_metrics.get(mkey, {})
                 prev, prev_ts = prev_rec.get("value"), prev_rec.get("ts")
-                elapsed = now_epoch - prev_ts if prev_ts else 0
+                # The count is the planner's estimate: it moves in steps, when
+                # analyze runs. A step is the growth since the estimate last
+                # moved, so divide by that time, not by the 30-minute poll
+                # (29 Nov 2026: 15 days of growth read as +60,366 rows/hr).
+                # Accepted limit: a burst after a long flat stretch is diluted
+                # on its first step and seen only if the estimate moves again
+                # (a writer that keeps writing moves it; a one-off burst that
+                # stops is not paged here). Live writers have their own checks
+                # (the expect monitor, the log budgets above).
+                since = prev_rec.get("since", prev_ts)
+                elapsed = now_epoch - since if since else 0
                 out.append(check_rate(table, current, prev, elapsed,
                                       warn_per_hour=sb["warn_per_hour"],
                                       crit_per_hour=sb["crit_per_hour"]))
                 if current is not None:
-                    new_metrics[mkey] = {"value": current, "ts": now_epoch}
+                    moved = since is None or current != prev
+                    new_metrics[mkey] = {"value": current, "ts": now_epoch,
+                                         "since": now_epoch if moved else since}
                 else:  # keep the old reading so a transient failure doesn't reset the baseline
                     if prev is not None:
                         new_metrics[mkey] = prev_rec
@@ -529,6 +544,100 @@ def _local_epoch(stamp: str) -> float:
     return time.mktime(time.strptime(stamp, "%Y-%m-%d %H:%M:%S"))
 
 
+INGEST_TAIL_LINES = 50        # check_cron_log's tail_lines for this log
+
+
+def _start_dates(sids: set) -> dict:
+    """{meet id: start date} from meet_registry, or {} when it cannot be read."""
+    ids = sorted(s for s in sids if s.isdigit())[:50]
+    sb = _load_monitors().get("supabase") or {}
+    key = os.environ.get(sb.get("key_env", "SUPABASE_SERVICE_ROLE_KEY"), "")
+    if not ids or not key or not sb.get("url"):
+        return {}
+    rows = _supabase_rows(sb["url"], key, "meet_registry?select=sr_meet_id,start_date"
+                                          f"&sr_meet_id=in.({','.join(ids)})")
+    return {str(r.get("sr_meet_id")): r.get("start_date") for r in rows or []
+            if isinstance(r, dict) and r.get("start_date")}
+
+
+def ingest_log_status(text: str, now_epoch: float) -> CheckStatus:
+    """The meettrack-ingest log rule, with the normal pre-meet lines (a 404 on a meet
+    file the host has not posted yet, before the meet's start date) taken out first.
+    They stay in the ingest log; the count goes to stderr (runs.log.err), never to
+    a page. A registry that cannot be read leaves every line in, as before."""
+    # The same last 50 lines the plain rule reads: quieting must never pull an
+    # older line into the window.
+    tail = "\n".join(text.splitlines()[-INGEST_TAIL_LINES:])
+    sids = set()
+    for line in tail.splitlines():
+        sids |= premeet_sids(line)
+    starts = _start_dates(sids) if sids else {}
+    today = _lisbon(now_epoch).date().isoformat()
+    tail, quiet = quiet_premeet_lines(tail, starts, today)
+    if quiet:
+        print(f"watchdog: meettrack-ingest: {quiet} pre-meet file line(s) (not posted yet) "
+              f"logged as info, not paged", file=sys.stderr)
+    return cron_status("meettrack-ingest", tail, now_epoch)
+
+
+DISK_DIAGNOSIS_MAX_AGE_S = 12 * 3600
+# The disk check's own name as an alert line shows it: "⚠️ disk: root filesystem
+# ..." (the investigator's message) or "[WARN] disk: ..." (the direct path).
+_DISK_CHECK = re.compile(r"(?:^|\s)disk: ", re.MULTILINE)
+
+
+def _disk_only(text: str) -> bool:
+    """A watchdog alert about the disk check and nothing else: the direct path's
+    "[WARN] <check>:" lines are all disk, or the investigator's "1 issue" message
+    names the disk check."""
+    if not _DISK_CHECK.search(text):
+        return False
+    checks = re.findall(r"(?m)^\[(?:WARN|CRIT)\] (\S+?):", text)
+    if checks:
+        return set(checks) == {"disk"}
+    return bool(re.search(r"Watchdog — 1 issue\b", text))
+
+
+def disk_diagnosis(now_epoch: float, state: Path | None = None) -> str:
+    """What alert-watch already found about the disk, as evidence lines, or "".
+
+    The watchdog owns the server's disk alert (cleanup only logs; mini-guard watches
+    the Mac's own disk). alert-watch looks at each disk page and often names the
+    cause within minutes; on 3 Dec 2026 the watchdog still said "cause unknown"
+    four times after that. So a disk alert carries the newest alert-watch note from
+    a run that looked only at disk-only alerts, every one readable (last 12 hours;
+    a run's note covers all it looked at, so a run with anything else is
+    skipped), and any open ask
+    about the server disk (not one about the Mac mini's)."""
+    lines = []
+    for run in alertwatch_read.recent_runs(now_epoch - DISK_DIAGNOSIS_MAX_AGE_S, state):
+        if (run.note and run.texts and len(run.texts) == run.n_entries
+                and all(_disk_only(t) for t in run.texts.values())):
+            at = time.strftime("%H:%M UTC", time.gmtime(run.ended_at))
+            lines.append(f"alert-watch diagnosis ({at}, run {run.run_id}): "
+                         f"{alertwatch_read.one_line(run.note)}")
+            break
+    for ask in alertwatch_read.open_asks(state):
+        words = " ".join(str(ask.get(k) or "") for k in ("about", "topic", "say"))
+        if re.search(r"\bdisk\b", words, re.IGNORECASE) and not re.search(r"\bmac\b", words, re.IGNORECASE):
+            lines.append(f"alert-watch open ask {ask['id']} ({ask.get('status')}): "
+                         f"{alertwatch_read.one_line(str(ask.get('say') or ask.get('about') or ''), 160)}")
+    return "\n".join(lines)
+
+
+def with_disk_diagnosis(status: CheckStatus, now_epoch: float) -> CheckStatus:
+    if status.level == "ok":
+        return status
+    try:
+        extra = disk_diagnosis(now_epoch)
+    except Exception:  # noqa: BLE001 - context only: the disk alert goes out without it
+        extra = ""
+    if not extra:
+        return status
+    return CheckStatus(status.name, status.level, status.summary,
+                       evidence="\n".join(filter(None, (status.evidence, extra))))
+
+
 def collect(now_epoch: int, prior_metrics: dict | None = None) -> tuple[list[CheckStatus], dict]:
     """Gather every signal into normalized statuses. Returns (statuses, new_metrics).
     Missing optional signals are skipped (not invented as failures)."""
@@ -538,7 +647,7 @@ def collect(now_epoch: int, prior_metrics: dict | None = None) -> tuple[list[Che
     if bebop_log is not None:
         out.append(check_bebop_runs(bebop_log, now_epoch))
 
-    out.append(check_disk(_cmd(["df", "-P", "/"])))
+    out.append(with_disk_diagnosis(check_disk(_cmd(["df", "-P", "/"])), now_epoch))
 
     backup_state = Path(os.environ.get("RESTIC_OFFSITE_STATE")
                         or Path.home() / ".local" / "state" / "restic-offsite")
@@ -557,7 +666,10 @@ def collect(now_epoch: int, prior_metrics: dict | None = None) -> tuple[list[Che
             missing.append(label)
             continue
         found.append(label)
-        out.append(cron_status(label, text, now_epoch))
+        if label == "meettrack-ingest":
+            out.append(ingest_log_status(text, now_epoch))
+        else:
+            out.append(cron_status(label, text, now_epoch))
     out.append(check_log_coverage(found, missing))
 
     guard_key = Path(os.environ.get("MINI_GUARD_KEY") or Path.home() / ".ssh" / "mini_guard_read")

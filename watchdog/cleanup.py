@@ -21,8 +21,11 @@ Mac step (over the VM's existing ssh to the mini): app updater leftovers
 Never touched: chat history (~/.claude, ~/.codex), ~/.claude/remote, Playwright
 browsers, project files, archives. What is left over is reported for Rex to decide.
 
-At most one cleanup per 6 hours. CLEANED says what was freed and the disk before and
-after; PROBLEM (at most once a day) when the server is still 85% full or more.
+At most one cleanup per 6 hours. What it freed, and the disk before and after, goes to
+its log only (cleanup.cron.log): the disk alarm has one owner, the watchdog for the
+server and mini-guard for the Mac, so a cleanup that worked is not news. A server still
+85% full after cleanup is logged with the items left for Rex; the watchdog's disk alert
+says so. Telegram only when the cleanup itself fails (PROBLEM: the Mac step over ssh).
 
     python3 -m watchdog.cleanup            # check and act (cron, hourly)
     python3 -m watchdog.cleanup --dry-run  # list what it would remove, change nothing
@@ -338,17 +341,17 @@ def main(argv=None) -> int:
         after = df_pct() or before
         if not args.dry_run:
             if done:
-                messages.append(f"CLEANED: the server disk was {before}% full. I removed "
-                                + "; ".join(done) + f". It is now {after}% full.")
+                print(f"cleanup: CLEANED: the server disk was {before}% full. I removed "
+                      + "; ".join(done) + f". It is now {after}% full.")
         else:
             print(f"server disk {before}% full; would remove:\n- " + "\n- ".join(done or ["nothing"]))
             print("left for Rex: " + "; ".join(left_for_rex(in_use, now_epoch)))
         if not args.dry_run and after >= STILL_FULL_PCT and \
                 now_epoch - float(state.get("problem_at", 0)) >= PROBLEM_EVERY_S:
             state["problem_at"] = now_epoch
-            messages.append(f"PROBLEM: the server disk is still {after}% full after cleanup. "
-                            "The big items left need your call: "
-                            + "; ".join(left_for_rex(in_use, now_epoch)) + ".")
+            print(f"cleanup: STILL FULL: the server disk is still {after}% full after cleanup "
+                  "(the watchdog's disk alert owns this). The big items left need Rex's call: "
+                  + "; ".join(left_for_rex(in_use, now_epoch)) + ".")
     if not args.dry_run:
         messages = _queue(messages)                 # before any later state save
     free = mac_free_gb()
@@ -361,8 +364,8 @@ def main(argv=None) -> int:
             _reserve(state)
             if mac_clean(False):
                 later = mac_free_gb()
-                messages.append(f"CLEANED: the Mac mini had {free:.0f} GB free. I removed app updater "
-                                f"leftovers. It now has {later or free:.0f} GB free.")
+                print(f"cleanup: CLEANED: the Mac mini had {free:.0f} GB free. I removed app updater "
+                      f"leftovers. It now has {later or free:.0f} GB free.")
             else:
                 messages.append(f"PROBLEM: the Mac mini has only {free:.0f} GB free, and removing app "
                                 "updater leftovers over ssh failed. It needs a look.")

@@ -99,32 +99,39 @@ def test_below_trigger_does_nothing(tmp_path, monkeypatch):
     assert w.step1_calls == [] and w.sent == [] and w.mac_cleaned == []
 
 
-def test_over_trigger_runs_step1_only_and_reports(tmp_path, monkeypatch):
+def test_over_trigger_runs_step1_only_and_logs_without_telegram(tmp_path, monkeypatch, capsys):
+    """3 Dec 2026: CLEANED messages ("freed 0.1 GB, now 88%") were noise next to the
+    watchdog's disk alert. A cleanup that worked goes to the log only."""
     w = World(tmp_path, monkeypatch, [81, 78, 78])
     cleanup.main([])
     assert w.step1_calls == [False]
-    assert w.sent == ["CLEANED: the server disk was 81% full. I removed old copies (2.0 GB). It is now 78% full."]
+    assert w.sent == []
+    assert ("CLEANED: the server disk was 81% full. I removed old copies (2.0 GB). "
+            "It is now 78% full.") in capsys.readouterr().out
     # Inside the 6-hour cooldown nothing runs again.
     w.disk = [81]
     cleanup.main([])
     assert w.step1_calls == [False]
 
 
-def test_still_full_reports_what_is_left_once_a_day(tmp_path, monkeypatch):
+def test_still_full_logs_what_is_left_once_a_day_and_never_pages(tmp_path, monkeypatch, capsys):
     w = World(tmp_path, monkeypatch, [90, 87])
     cleanup.main([])
-    assert len(w.sent) == 2 and w.sent[1].startswith("PROBLEM: the server disk is still 87% full")
-    assert "need your call" in w.sent[1] and "node_modules in 1 projects" in w.sent[1]
+    assert w.sent == []                     # the watchdog's disk alert owns "still full"
+    out = capsys.readouterr().out
+    assert "STILL FULL: the server disk is still 87% full" in out
+    assert "need Rex's call" in out and "node_modules in 1 projects" in out
     monkeypatch.setattr(cleanup.time, "time", lambda: NOW + 7 * 3600)   # cooled, same day
     w.disk = [87]
     cleanup.main([])
-    assert not any(t.startswith("PROBLEM") for t in w.sent[2:])
+    assert "STILL FULL" not in capsys.readouterr().out and w.sent == []
 
 
-def test_mac_low_is_cleaned_once_per_cooldown(tmp_path, monkeypatch):
+def test_mac_low_is_cleaned_once_per_cooldown_and_logged(tmp_path, monkeypatch, capsys):
     w = World(tmp_path, monkeypatch, [70], mac=12.0)
     cleanup.main([])
-    assert w.mac_cleaned == [False] and w.sent[-1].startswith("CLEANED: the Mac mini had 12 GB free")
+    assert w.mac_cleaned == [False] and w.sent == []
+    assert "CLEANED: the Mac mini had 12 GB free" in capsys.readouterr().out
     cleanup.main([])
     assert w.mac_cleaned == [False]
 
@@ -193,17 +200,17 @@ def test_failed_mac_cleanup_is_a_problem(tmp_path, monkeypatch):
     assert w.sent and w.sent[-1].startswith("PROBLEM: the Mac mini has only 8 GB free")
 
 
-def test_unreadable_projects_still_sends_the_problem(tmp_path, monkeypatch):
+def test_unreadable_projects_still_logs_the_problem(tmp_path, monkeypatch, capsys):
     w = World(tmp_path, monkeypatch, [90, 88])
 
     def broken(in_use, now):
         raise PermissionError("projects")
     monkeypatch.setattr(cleanup, "idle_node_modules", broken)
     cleanup.main([])
-    assert any(t.startswith("PROBLEM: the server disk is still 88% full") for t in w.sent)
+    assert "STILL FULL: the server disk is still 88% full" in capsys.readouterr().out
 
 
-def test_full_disk_state_save_does_not_stop_the_cleanup(tmp_path, monkeypatch):
+def test_full_disk_state_save_does_not_stop_the_cleanup(tmp_path, monkeypatch, capsys):
     w = World(tmp_path, monkeypatch, [96, 90])
     real = fixkit.save_state
     calls = []
@@ -215,11 +222,12 @@ def test_full_disk_state_save_does_not_stop_the_cleanup(tmp_path, monkeypatch):
         real(name, data)
     monkeypatch.setattr(fixkit, "save_state", full)
     cleanup.main([])
-    assert w.step1_calls == [False] and w.sent[0].startswith("CLEANED")
+    assert w.step1_calls == [False] and "CLEANED" in capsys.readouterr().out
 
 
-def test_a_disk_that_stays_full_still_gets_its_notes_out(tmp_path, monkeypatch):
-    w = World(tmp_path, monkeypatch, [96, 95])
+def test_a_disk_that_stays_full_still_gets_its_notes_out(tmp_path, monkeypatch, capsys):
+    w = World(tmp_path, monkeypatch, [96, 95], mac=8.0)
+    monkeypatch.setattr(cleanup, "mac_clean", lambda dry: False)   # a real failure: it pages
 
     def full(*a, **k):
         raise OSError(28, "No space left on device")
@@ -227,7 +235,9 @@ def test_a_disk_that_stays_full_still_gets_its_notes_out(tmp_path, monkeypatch):
     monkeypatch.setattr(fixkit, "queue", full)
     monkeypatch.setattr(fixkit, "flush", full)
     cleanup.main([])
-    assert w.sent[0].startswith("CLEANED") and w.sent[1].startswith("PROBLEM")
+    out = capsys.readouterr().out
+    assert "CLEANED" in out and "STILL FULL" in out
+    assert len(w.sent) == 1 and w.sent[0].startswith("PROBLEM: the Mac mini has only 8 GB free")
 
 
 def test_stray_copy_note_measures_size_now(tmp_path, monkeypatch):

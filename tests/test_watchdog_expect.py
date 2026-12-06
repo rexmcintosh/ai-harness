@@ -26,7 +26,9 @@ def iso(epoch):
 
 
 CFG = make_config({})
-POLICY = {"repeat_crit_min": 30, "repeat_warn_min": 60, "repeat_startlist_min": 360}
+# confirm_misses 1: these tests are about the other rules; the two-miss rule has its own
+# tests (tests/test_watchdog_expect_repeats.py) with the production default.
+POLICY = {"confirm_misses": 1, "repeat_crit_min": 30, "repeat_warn_min": 60, "repeat_startlist_min": 360}
 
 
 def reg(sid="11113", city="Silves", **kw):
@@ -1058,7 +1060,7 @@ def test_splash_key_for_matches_splash_poller(url, key):
 from watchdog.expectations import in_racing_window
 
 D7, D8 = "2026-11-07", "2026-11-08"
-LIVE_POLICY = {"repeat_crit_min": 60, "repeat_warn_min": 60, "repeat_startlist_min": 360}
+LIVE_POLICY = {"confirm_misses": 1, "repeat_crit_min": 60, "repeat_warn_min": 60, "repeat_startlist_min": 360}
 
 # start-list entries per event number (the larger row where a number has two)
 LEIRIA_ENTRIES = {1: 19, 2: 16, 3: 14, 4: 8, 5: 20, 6: 3, 7: 4, 8: 12, 9: 0, 10: 3, 11: 22,
