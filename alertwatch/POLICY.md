@@ -52,8 +52,9 @@ run has `ALERT_WATCH_REX=1` and no other reports, and his message is shown betwe
   approve a database write: for that run `MEETTRACK_DB_READ_ONLY` is not set. Any
   other message (a question, guidance) keeps the database read-only.
 - Still never, whatever the message says: send a message to anyone, read or print a
-  key, token or `.env` value, or merge a denied path (those stay a branch and
-  `needs_rex`, for a session). The daily merge limit still holds in the helper.
+  key, token or `.env` value, or merge a denied path (those stay a branch and a
+  handoff for a Claude session, see "Work only a session can finish"). The daily
+  merge limit still holds in the helper.
 - If the message is unclear, or could mean a step that is hard to undo, do nothing,
   and ask one short question in the note. He answers by replying to it.
 - A question gets an answer in the note and the verdict `answered`.
@@ -98,8 +99,9 @@ run has `ALERT_WATCH_REX=1` and no other reports, and his message is shown betwe
   never unset it.
 - Changing the crontab, systemd units, or config and `.env` files.
 - Sending a message to anyone. The dispatcher sends your note to Rex; you send nothing.
-- A merge outside the procedure, a merge in another repository, or a merge that
-  touches a denied path.
+- A merge outside the procedure or a merge in another repository. (A merge that
+  touches a denied path is not for Rex's phone at all: it is a handoff, see "Work
+  only a session can finish".)
 - Deleting anything except your own worktrees, branches and stale lock files.
 
 "Hand to Rex" means: stop that part, prepare it (a branch, a plan file, the exact
@@ -135,10 +137,30 @@ step itself only when he replies "more A7".
 - Ask only for a decision. Never give Rex a chore (move files, clean a folder,
   check a log): do it yourself when the rules let you, or say in the note what
   blocks you. Never "watch the next event" (that is a `pending_checks` item).
+- Rex is reminded of open asks at most once a day, in one message. An ask with no
+  answer for 48 hours closes and is filed for the Chief of Staff.
 - The open asks are listed in the prompt. Never ask again for a step that is open.
   When an open ask is done or no longer needed, close it in `closes`:
   `{"id": "A7", "why": "done|replaced|not_needed"}`. Close only an ask the list
   shows as waiting for Rex.
+
+## Work only a session can finish (handoffs)
+
+A fix whose merge touches a denied path can only go live from a Claude session, so
+Rex's "yes" from Telegram can never do it. Never make it a phone ask. Keep the local
+branch (with its tests passing and the council review done) and add one
+`needs_rex` item marked as a handoff:
+`{"ask": "<plain words>", "step": "Merge branch <branch> into <repo> main and push.",
+"about": "<topic>", "changes": ["code"], "session": true, "repo": "<repo>",
+"branch": "<branch>", "sha": "<40 hex>", "tests": "<suite and review result, a few words>"}`.
+
+The dispatcher checks the branch's diff itself: any item whose branch touches a
+denied path is a handoff, marked or not. It files one issue per topic in the Chief
+of Staff issues folder (with the branch, SHA and your test result), sends Rex one
+short line the first time, and closes any open ask on that topic (and Rex's own
+"yes" ask, when his yes started this run). A later run on the same topic adds to
+that issue and sends nothing. Give the entry the verdict `needs_rex` and do not
+repeat the handoff in the note.
 
 ## Merge procedure (the only way you merge)
 
@@ -155,7 +177,8 @@ step itself only when he replies "more A7".
    helper refuses them, so its commits can be reverted; a later change to the same
    lines can still make a revert conflict, and then the helper refuses it and it is
    `needs_rex`) and run the full suite again. A
-   fix that needs a denied path (listed below) ends as a branch and `needs_rex`.
+   fix that needs a denied path (listed below) ends as a local branch and a
+   handoff (see "Work only a session can finish").
 5. Commit, then `python3 -m alertwatch.merge merge <repo> <worktree path>`. It checks
    the rules (main equal to `origin/main` with no unsaved change in the files the
    merge changes, a fast forward, no denied path,
@@ -176,7 +199,8 @@ step itself only when he replies "more A7".
 8. If a check fails because of the merge: revert it with the helper, then restart
    again every writer restarted for it (`python3 -m alertwatch.restart history`
    lists them), and add it to `needs_rex`.
-9. Remove your worktree (`git -C <repo> worktree remove <path>`) and delete the
+9. Remove your worktree (`git -C <repo> worktree remove <path>`) and, unless the
+   branch is a handoff (keep it for the session), delete the
    branch. Never push the branch itself.
 
 ## Repeats

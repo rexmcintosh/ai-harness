@@ -18,8 +18,11 @@ run closed it), expired (no answer in ask_max_age_s), or dropped (the run that m
 it died before its decision was saved). An approved ask still waiting
 ask_max_age_s after the yes: its step never started, so the queued step is taken
 back and the ask is open again; if it did start and no result came, it is
-uncertain. Each open ask is reminded on its own clock, outside the Lisbon quiet
-hours.
+uncertain. Reminders are one combined message, at most one a day (Lisbon date),
+outside the Lisbon quiet hours. An ask that expires is filed for the Chief of
+Staff (alertwatch/handoff.py). A fix only a Claude session can merge never becomes
+an ask: the dispatcher hands it off, and an open or approved ask on that topic
+closes as handed_off.
 
 Both the dispatcher and telegram_in change this file, so every change holds
 <state>/asks.lock.
@@ -43,6 +46,7 @@ ABOUT_MAX = 40
 SAY_MAX = 100
 KEEP_CLOSED_S = 30 * 86400
 LIST_MAX = 6
+REMINDER_MAX = 20         # one reminder a day: it names this many before "and N more"
 ID_RE = re.compile(r"\bA(\d{1,6})\b", re.IGNORECASE)
 OPEN, APPROVED = "open", "approved"
 CLOSE_WHY = ("done", "replaced", "not_needed")
@@ -282,8 +286,33 @@ def reopen(state: Path, ids: list[str], now: float) -> list[str]:
             if newer:
                 ask.update(status="replaced", closed_at=now, why="replaced", replaced_by=newer["id"])
             else:
-                ask.update(status=OPEN, approved_at=None, approved_by=None, last_reminded_at=now)
+                # A fresh start: its age and reminder count begin again, so it is not
+                # expired or nagged on the clock of the first ask.
+                ask.update(status=OPEN, approved_at=None, approved_by=None, last_reminded_at=now,
+                           created_at=now, reminders=0)
                 out.append(ask["id"])
+    return out
+
+
+def hand_off(state: Path, topics: list[str], yes_ids: list[str], run_id: str, now: float) -> list[dict]:
+    """A run handed the work on these topics to a Claude session: the open asks an
+    earlier run made on them close as handed_off, and so does an approved ask of
+    this run's own yes (Rex's yes cannot do it). An ask this run made itself is a
+    separate decision for Rex and stays; another run's approved ask is left to that
+    run."""
+    keys = {_topic_key(t) for t in topics if _topic_key(t)}
+    yes = {str(i).upper() for i in yes_ids or []}
+    out = []
+    if not keys:
+        return out
+    with locked(state) as data:
+        for a in data["asks"]:
+            if not any(_same_topic(a, k) for k in keys):
+                continue
+            if (a.get("status") == OPEN and a.get("run_id") != run_id) or (
+                    a.get("status") == APPROVED and a.get("id") in yes):
+                a.update(status="handed_off", closed_at=now, closed_by=run_id, why="handed_off")
+                out.append(dict(a))
     return out
 
 
@@ -307,7 +336,7 @@ def kept_for_note(state: Path, ids: list[str]) -> list[dict]:
     for aid in ids:
         ask = find(data, aid)
         topic = (ask.get("topic") or _topic_key(ask.get("about"))) if ask else ""
-        if ask and not any(a is not ask and a.get("status") == OPEN and
+        if ask and ask.get("status") == APPROVED and not any(a is not ask and a.get("status") == OPEN and
                            _same_topic(a, topic) for a in data["asks"]):
             out.append(dict(ask))
     return out
@@ -344,7 +373,8 @@ def state_words(ask: dict) -> str:
     return {"approved": "you said yes; a run is on it", "done": "done",
             "declined": "you said no", "replaced": "a newer ask replaced it",
             "closed": "no longer needed", "expired": "closed with no answer",
-            "dropped": "its run failed", "uncertain": "its run did not finish; check it first"}.get(
+            "dropped": "its run failed", "uncertain": "its run did not finish; check it first",
+            "handed_off": "sent to the Chief of Staff for a Claude session"}.get(
                 str(ask.get("status")), str(ask.get("status")))
 
 
@@ -396,38 +426,66 @@ def quiet(cfg, now: float) -> bool:
     return (start <= h < end) if start < end else (h >= start or h < end)
 
 
+def _today(now: float) -> str:
+    return dt.datetime.fromtimestamp(now, TZ).strftime("%Y-%m-%d")
+
+
 def reminder(cfg, now: float, send=None) -> str | None:
-    """Send the reminder now if one is due; returns its text, or None. Each open ask
-    is due on its own clock (first after ask_remind_first_s, then every
-    ask_remind_every_s); the message lists only the due ones. Ages are acted on at
-    any hour; the message waits for the end of the quiet hours. The reminder clocks
-    and the "told" marks move only when `send` says the message was accepted (no
-    `send`: the text is only returned, and nothing is marked)."""
+    """Send the reminder now if one is due; returns its text, or None.
+
+    One combined message, at most one a day (Lisbon date): it is due when an open
+    ask has waited ask_remind_first_s since Rex last saw it (in a note, a reply or
+    a reminder), or when there is news (an ask expired, a yes never started, a run
+    did not finish). It lists the open asks (REMINDER_MAX, then a count). Ages are acted on at any hour; the
+    message waits for the end of the quiet hours. An ask that expires is filed for
+    the Chief of Staff. The day, the clocks and the "told" marks move only when
+    `send` did not answer "failed" (no `send`: the text is only returned,
+    and nothing is marked)."""
     state = cfg.state_dir
     if not (state / FILE).exists():
         return None
+    from . import handoff
     with locked(state) as data:
         for a in data["asks"]:
             if a.get("status") == OPEN and now - float(a.get("created_at") or now) > cfg.ask_max_age_s:
-                a.update(status="expired", closed_at=now, why="expired", untold=True)
+                a.update(status="expired", closed_at=now, why="expired", untold=True, issue_pending=True)
             elif a.get("status") == APPROVED and now - float(a.get("approved_at") or now) > cfg.ask_max_age_s:
                 _stale_approval(state, a, now)
-        if quiet(cfg, now):
+        pending = [dict(a) for a in data["asks"] if a.get("issue_pending")]
+    # The issue files are written outside the lock (a slow folder never holds up
+    # telegram_in or the dispatcher); the file is found again by its key, so a
+    # crash before the mark below only rewrites nothing next minute.
+    filed = {}
+    for a in pending:
+        try:
+            filed[a["id"]] = str(handoff.file_expired(cfg, a, now)[0])
+        except OSError:
+            pass                        # tried again next minute; the ask stays expired
+    with locked(state) as data:
+        for a in data["asks"]:
+            if a.get("id") in filed and a.get("issue_pending"):
+                a["issue"] = filed[a["id"]]
+                a.pop("issue_pending", None)
+        if quiet(cfg, now) or data.get("reminded_on") == _today(now):
             return None
-        told = [a for a in data["asks"] if a.get("untold")]
-        due = [a for a in data["asks"] if a.get("status") == OPEN and
-               now - float(a.get("last_reminded_at") or a.get("created_at") or now)
-               >= (cfg.ask_remind_every_s if a.get("reminders") else cfg.ask_remind_first_s)]
-        due = due[:LIST_MAX]          # the rest get their turn next minute
-        text = _reminder_text(due, told)
-        due_ids, told_ids = [a["id"] for a in due], [a["id"] for a in told]
+        # An expired ask is told once its issue is filed, so the line is true.
+        told = [a for a in data["asks"] if a.get("untold") and not a.get("issue_pending")]
+        waiting = [a for a in data["asks"] if a.get("status") == OPEN]
+        due = [a for a in waiting
+               if now - float(a.get("last_reminded_at") or a.get("created_at") or now) >= cfg.ask_remind_first_s]
+        # Whatever makes the day's message go out, it lists what waits, so the one
+        # message of the day never leaves an ask out.
+        listed = waiting if (due or told) else []
+        text = _reminder_text(listed, told)
+        shown_ids, told_ids = [a["id"] for a in listed][:REMINDER_MAX], [a["id"] for a in told]
     if not text or send is None:
         return text
     if send(text) == "failed":     # uncertain may have arrived: never sent again
         return None
     with locked(state) as data:
+        data["reminded_on"] = _today(now)
         for a in data["asks"]:
-            if a.get("id") in due_ids and a.get("status") == OPEN:
+            if a.get("id") in shown_ids and a.get("status") == OPEN:
                 a["last_reminded_at"] = now
                 a["reminders"] = int(a.get("reminders") or 0) + 1
             if a.get("id") in told_ids:
@@ -457,8 +515,8 @@ def _reminder_text(due: list[dict], told: list[dict]) -> str | None:
         return None
     out = []
     if due:
-        out += ["Reminder.", *waiting_block(due)]
-    groups = (("expired", "Closed with no answer: {ids}."),
+        out += ["Reminder.", *waiting_block(due[:REMINDER_MAX], max(0, len(due) - REMINDER_MAX))]
+    groups = (("expired", "Closed with no answer: {ids}. Sent to the Chief of Staff."),
               ("restarted", "{ids} never started because alert-watch was down. "
                             "Reply yes {first} if you still want it."),
               ("uncertain", "{ids} did not finish. It may have done part of the step: "

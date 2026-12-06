@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from alertwatch import asks, inbox, ledger, notes
+from alertwatch import asks, handoff, inbox, ledger, notes
 from alertwatch.config import Config, load_config
 from alertwatch.result import login_failed, no_model_call, parse_result, proved_idle, started, usage_limit
 from alertwatch.rules import classify, load_rules
@@ -451,6 +451,51 @@ def check_result(result: dict, ids: list[str]) -> list[str]:
     return out
 
 
+def _file_handoffs(cfg: Config, st: dict, handed: list[dict], run_id: str, now: float) -> list[dict]:
+    """File each handoff as a Chief of Staff issue. One that cannot be written is
+    logged and kept in state.json for the next pass; it never falls back to an ask."""
+    out = []
+    for h in handed:
+        try:
+            path, new = handoff.file(cfg, h, run_id, now)
+            out.append({**h, "issue": str(path), "new": new})
+        except OSError as exc:
+            _log(now, f"{run_id}: could not file the handoff for {h.get('branch') or h.get('about')!r} "
+                      f"({type(exc).__name__}); trying again next pass")
+            pending = st.setdefault("unfiled_handoffs", [])
+            if not any(isinstance(p, dict) and p.get("handoff") == h for p in pending):
+                pending.append({"handoff": h, "run_id": run_id})
+            _save_state(cfg.state_dir, st)
+            out.append({**h, "issue": None, "new": False})
+    return out
+
+
+def retry_handoffs(cfg: Config, st: dict, now: float) -> None:
+    """File the handoffs an earlier pass could not write, and close the open asks
+    on their topics. No note: the run's note already said it would be retried, and
+    the Chief of Staff reads the folder."""
+    left = []
+    for item in st.get("unfiled_handoffs") or []:
+        try:
+            rid = str(item.get("run_id") or "")
+            path, _ = handoff.file(cfg, item["handoff"], rid, now)
+            _log(now, f"{rid}: filed the handoff as {path.name}")
+            # Filed now: the asks an earlier run left open on its topic close, as they
+            # would have if the first write had worked.
+            asks.hand_off(cfg.state_dir, [item["handoff"].get("topic") or item["handoff"].get("about") or ""],
+                          [], rid, now)
+        except OSError:
+            left.append(item)
+        except (KeyError, TypeError, AttributeError) as exc:
+            _log(now, f"dropped an unreadable handoff retry record ({type(exc).__name__}): "
+                      f"{_safe(json.dumps(item, default=str))[:300]}")
+    if left:
+        st["unfiled_handoffs"] = left
+    else:
+        st.pop("unfiled_handoffs", None)
+    _save_state(cfg.state_dir, st)
+
+
 def _cap_reached(cfg: Config, st: dict, now: float) -> bool:
     c = ledger.counts(cfg.state_dir, now)
     for cap, limit, window in (("runs_hour", cfg.max_runs_hour, 3600),
@@ -701,6 +746,8 @@ def _dispatch(cfg: Config, dry_run: bool, now: Callable[[], float]) -> int:
             _recover_batch(cfg, st, dead, t)
         if st.get("unsent_notes"):
             retry_notes(cfg, st, t)
+        if st.get("unfiled_handoffs"):
+            retry_handoffs(cfg, st, t)
     # Before any new run: a crash between a third failure and its pause must not let
     # the next pass carry on.
     if not dry_run:
@@ -887,10 +934,23 @@ def _dispatch(cfg: Config, dry_run: bool, now: Callable[[], float]) -> int:
     record["yes"] = yes
     reopened = []
     if record["status"] == "ok":
+        # A fix only a Claude session can merge goes to the Chief of Staff, never to
+        # Rex's phone (alertwatch/handoff.py). Filed before the note, so the note
+        # can say so; a replay after a crash finds the same file.
+        phone, handed = handoff.split(cfg, parsed["needs_rex"])
+        record["handoffs"] = _file_handoffs(cfg, st, handed, run_id, ended)
+        unfiled = sum(1 for h in record["handoffs"] if not h.get("issue"))
+        if unfiled:
+            record["problems"].append(f"{unfiled} fix(es) for a Claude session could not be filed for the "
+                                      "Chief of Staff yet; alert-watch tries again every pass.")
         # Ids before the note, so the note can name them. A crash after this leaves
         # asks with no note; the reminder still shows them.
-        record["asks"] = asks.add(state, parsed["needs_rex"], run_id, ended)
+        record["asks"] = asks.add(state, phone, run_id, ended)
         record["asks_closed"] = asks.close(state, parsed["closes"], run_id, ended)
+        # Only a filed handoff closes asks: one still waiting for its file leaves them
+        # as they are (a yes-ask opens again), so nothing disappears before it is kept.
+        record["asks_handed"] = asks.hand_off(state, [h.get("topic") or h["about"] for h in record["handoffs"] if h.get("issue")],
+                                              yes_ids, run_id, ended)
         record["asks_kept"] = _yes_not_done(record)
         record["asks_again"] = asks.kept_for_note(state, record["asks_kept"])
         text = notes.run_note(record)
