@@ -26,7 +26,7 @@ A pure-Python pre-check (`watchdog/run.py`) collects signals and triages them wi
 | `bebop` | `bebop/logs/runs.log` | last run failed (crit), or no run in >14h (warn) |
 | `disk` | `df -P /` | ≥95% crit, ≥85% warn. The one owner of the server disk alert (cleanup only logs; mini-guard watches the Mac's own disk). A disk alert carries alert-watch's newest note from a run that looked only at disk alerts in the last 12 h and any open alert-watch ask about the disk (`watchdog/alertwatch_read.py`, read-only, fails open) |
 | `svc:tailscaled` | `systemctl is-active` | not `active` (crit) |
-| `cron:*` | MeetTrack logs: `ingest_entries`, `supervise`, `coverage_check` and `discover` cron logs | error markers in the last 50 lines (warn); for `discover` and `coverage_check`, any line after the last finished run instead (warn); also no finished run for too long: over 3h for `discover`, over 26h for `coverage_check` (warn) |
+| `cron:*` | MeetTrack logs: `ingest_entries`, `supervise`, `coverage_check` and `discover` cron logs | error markers in the last 50 lines (warn); for `discover` and `coverage_check`, any line after the last finished run instead (warn); also no finished run for too long: over 3h for `discover`, over 26h for `coverage_check` (warn). In `ingest_entries`, a 404 on a meet's PDF, the "pre-seed incomplete ... write errors 0; will retry" summary (only when every failed read it counts is one of those 404 lines) and a file rejected as another meet's are info before the meet's start date (registry read; counted on stderr, never paged); on the meet day, or with no known date, they page as before |
 | `cron-logs:coverage` | which configured cron logs were readable | none of them is readable, so the log check is blind (warn) |
 | `proc:orphans` | `ps -eo pid,ppid,etime,args` | a `codex` process has PPID 1 and ≥6h elapsed (warn) |
 | `meets.freshness` | `meet_registry` (racing hours, Lisbon) | a meet `failed` in 24h (crit); a live writer's `last_ingest_at` ≥30/75 min old while a published event has no results (warn/crit); events missing results or tick errors (warn); a live meet unlaunched ≥30 min (warn) |
@@ -163,7 +163,7 @@ Config lives in [`monitors.toml`](monitors.toml) (data, not code; no secrets):
 |---|---|---|
 | **1 — log counters** | `relaunched`/`launched` (supervise), `ingested` (ingest), summed over the recent window | value ≥ budget |
 | **1 — processes** | live `poller.py` count (`ps`) | count ≥ budget |
-| **2 — Supabase** | row counts of hot tables (`results`,`splits`,`swimmers`) via read-only PostgREST | rows/hour ≥ budget |
+| **2 — Supabase** | row counts of hot tables (`results`,`splits`,`swimmers`) via read-only PostgREST | rows/hour ≥ budget. The count is the planner's estimate, which moves in steps: a step is divided by the time since the estimate last moved (`since` in metrics-history.json), not by the poll interval. Accepted limit: a burst after a long flat stretch is diluted on its first step and caught only if the estimate moves again (a writer that keeps writing moves it; a one-off burst that stops is not paged by this rule) |
 
 Detection uses **hard budgets** (no cold-start, no tuning). Every metric value is logged
 on **every poll** (`metrics:` lines in `logs/runs.log`) so you can calibrate the budgets

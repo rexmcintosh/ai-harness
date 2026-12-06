@@ -20,6 +20,9 @@ from pathlib import Path
 import tomllib
 
 from .triage import (
+    _lisbon,
+    premeet_sids,
+    quiet_premeet_lines,
     CheckStatus,
     LEVELS,
     check_ads_pull,
@@ -360,12 +363,24 @@ def collect_metrics(now_epoch: int, prior_metrics: dict) -> tuple[list[CheckStat
                 mkey = f"sb:{table}"
                 prev_rec = prior_metrics.get(mkey, {})
                 prev, prev_ts = prev_rec.get("value"), prev_rec.get("ts")
-                elapsed = now_epoch - prev_ts if prev_ts else 0
+                # The count is the planner's estimate: it moves in steps, when
+                # analyze runs. A step is the growth since the estimate last
+                # moved, so divide by that time, not by the 30-minute poll
+                # (29 Nov 2026: 15 days of growth read as +60,366 rows/hr).
+                # Accepted limit: a burst after a long flat stretch is diluted
+                # on its first step and seen only if the estimate moves again
+                # (a writer that keeps writing moves it; a one-off burst that
+                # stops is not paged here). Live writers have their own checks
+                # (the expect monitor, the log budgets above).
+                since = prev_rec.get("since", prev_ts)
+                elapsed = now_epoch - since if since else 0
                 out.append(check_rate(table, current, prev, elapsed,
                                       warn_per_hour=sb["warn_per_hour"],
                                       crit_per_hour=sb["crit_per_hour"]))
                 if current is not None:
-                    new_metrics[mkey] = {"value": current, "ts": now_epoch}
+                    moved = since is None or current != prev
+                    new_metrics[mkey] = {"value": current, "ts": now_epoch,
+                                         "since": now_epoch if moved else since}
                 else:  # keep the old reading so a transient failure doesn't reset the baseline
                     if prev is not None:
                         new_metrics[mkey] = prev_rec
@@ -529,6 +544,42 @@ def _local_epoch(stamp: str) -> float:
     return time.mktime(time.strptime(stamp, "%Y-%m-%d %H:%M:%S"))
 
 
+INGEST_TAIL_LINES = 50        # check_cron_log's tail_lines for this log
+
+
+def _start_dates(sids: set) -> dict:
+    """{meet id: start date} from meet_registry, or {} when it cannot be read."""
+    ids = sorted(s for s in sids if s.isdigit())[:50]
+    sb = _load_monitors().get("supabase") or {}
+    key = os.environ.get(sb.get("key_env", "SUPABASE_SERVICE_ROLE_KEY"), "")
+    if not ids or not key or not sb.get("url"):
+        return {}
+    rows = _supabase_rows(sb["url"], key, "meet_registry?select=sr_meet_id,start_date"
+                                          f"&sr_meet_id=in.({','.join(ids)})")
+    return {str(r.get("sr_meet_id")): r.get("start_date") for r in rows or []
+            if isinstance(r, dict) and r.get("start_date")}
+
+
+def ingest_log_status(text: str, now_epoch: float) -> CheckStatus:
+    """The meettrack-ingest log rule, with the normal pre-meet lines (a 404 on a meet
+    file the host has not posted yet, before the meet's start date) taken out first.
+    They stay in the ingest log; the count goes to stderr (runs.log.err), never to
+    a page. A registry that cannot be read leaves every line in, as before."""
+    # The same last 50 lines the plain rule reads: quieting must never pull an
+    # older line into the window.
+    tail = "\n".join(text.splitlines()[-INGEST_TAIL_LINES:])
+    sids = set()
+    for line in tail.splitlines():
+        sids |= premeet_sids(line)
+    starts = _start_dates(sids) if sids else {}
+    today = _lisbon(now_epoch).date().isoformat()
+    tail, quiet = quiet_premeet_lines(tail, starts, today)
+    if quiet:
+        print(f"watchdog: meettrack-ingest: {quiet} pre-meet file line(s) (not posted yet) "
+              f"logged as info, not paged", file=sys.stderr)
+    return cron_status("meettrack-ingest", tail, now_epoch)
+
+
 DISK_DIAGNOSIS_MAX_AGE_S = 12 * 3600
 # The disk check's own name as an alert line shows it: "⚠️ disk: root filesystem
 # ..." (the investigator's message) or "[WARN] disk: ..." (the direct path).
@@ -615,7 +666,10 @@ def collect(now_epoch: int, prior_metrics: dict | None = None) -> tuple[list[Che
             missing.append(label)
             continue
         found.append(label)
-        out.append(cron_status(label, text, now_epoch))
+        if label == "meettrack-ingest":
+            out.append(ingest_log_status(text, now_epoch))
+        else:
+            out.append(cron_status(label, text, now_epoch))
     out.append(check_log_coverage(found, missing))
 
     guard_key = Path(os.environ.get("MINI_GUARD_KEY") or Path.home() / ".ssh" / "mini_guard_read")
