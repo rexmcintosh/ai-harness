@@ -24,21 +24,28 @@ class Fake(g.Runner):
         self.boot = T0 - 86400
         self.kick = 0
         self.mac_free_kb = 40000000
+        self.list_rc = 0               # set to None: limactl list fails (status Unknown)
+        self.df_rc = 0                 # set to 1: df fails on the mini (no Mac disk reading)
+        self.pmset_rc = 0              # set to 1: pmset fails (no power reading)
         self.calls = []
 
     def run(self, argv, timeout):
         self.calls.append(argv)
         if argv[1] == "list":
+            if self.list_rc != 0:
+                return self.list_rc, ""
             return 0, json.dumps({"name": "vps", "status": self.status}) + "\n"
         if argv[1] == "shell":
             return self.probe
         if argv[1] == "ping":
             return self.ping, ""
         if argv[0] == "/bin/df":
+            if self.df_rc != 0:
+                return self.df_rc, ""
             return 0, ("Filesystem 1024-blocks Used Available Capacity\n"
                        f"/dev/disk3s5 239000000 170000000 {self.mac_free_kb} 81% /\n")
         if argv[0] == "/usr/bin/pmset":
-            return 0, self.batt
+            return (self.pmset_rc, "") if self.pmset_rc else (0, self.batt)
         if argv[0] == "/usr/sbin/sysctl":
             return 0, "{ sec = %d, usec = 0 } Tue Sep 22 07:38:22 2026" % int(self.boot)
         if argv[0] == "/bin/launchctl":
@@ -368,13 +375,92 @@ def test_mac_disk_fixed_shows_the_current_reading_and_the_low_point():
     assert fixed == ["FIXED after 38 min: the Mac mini's disk is back to 26 GB free (it fell to 6 GB)."]
 
 
-def test_vm_disk_fixed_without_a_reading_never_claims_a_number_is_current():
+def test_vm_disk_stays_open_while_the_guest_cannot_be_read():
+    """No reading is not a good reading: the incident carries forward, no FIXED."""
     fake = Fake()
     vm_disk(fake, 97)
-    run(fake, minutes=0)
+    assert run(fake, minutes=0) == ["PROBLEM: The server's disk is 97% full."]
     fake.probe = (255, "")             # the guest stops answering, so no disk reading
-    fixed = run(fake, minutes=4)
-    assert fixed == ["FIXED after 4 min: the server's disk alarm cleared, but I have no current reading (it reached 97%)."]
+    assert run(fake, minutes=4) == []
+    assert run(fake, minutes=8) == []
+    tick = json.loads((g.STATE_DIR / "last-tick.json").read_text())
+    assert "vm-disk" in tick["problems"] and tick["not_checked"] == ["vm-disk"]
+    vm_disk(fake, 97)                  # a reading comes back, still bad: no new PROBLEM
+    assert run(fake, minutes=12) == []
+    vm_disk(fake, 80)                  # judged again with a good reading: FIXED, with the number
+    assert run(fake, minutes=14) == ["FIXED after 14 min: the server's disk is back to 80% full (it reached 97%)."]
+
+
+def _alerted(fake, key_minutes):
+    """Run until every problem in the fake has alerted; returns the messages."""
+    msgs = []
+    for minute in key_minutes:
+        msgs += run(fake, minutes=minute)
+    return msgs
+
+
+def test_services_and_tailnet_stay_open_when_the_vm_stops():
+    """A bigger outage hides the smaller checks; it does not fix them."""
+    fake = Fake()
+    fake.probe = (0, GOOD_PROBE.replace("port 8123 302", "port 8123 000"))
+    fake.ping = 1
+    msgs = _alerted(fake, (0, 10))
+    assert sorted(m.split(":")[0] for m in msgs) == ["PROBLEM", "PROBLEM"]
+    fake.status = "Stopped"
+    msgs = run(fake, mode="observe", minutes=12)
+    assert len(msgs) == 1 and "stopped" in msgs[0] and not any("FIXED" in m for m in msgs)
+    fake.status = "Running"            # back, but inside the start grace: not judged yet
+    fake.boot = T0 + 13 * 60
+    msgs = run(fake, mode="observe", minutes=14)
+    assert msgs == ["FIXED after 2 min: the server (bebop-vm) is no longer stopped."]
+    fake.boot = T0 - 86400             # grace over; home assistant still down, tailnet fine
+    fake.ping = 0
+    msgs = run(fake, mode="observe", minutes=30)
+    assert msgs == ["FIXED after 30 min: the Mac mini reaches the server over Tailscale again."]
+    state = json.loads((g.STATE_DIR / "state.json").read_text())
+    assert state["incidents"]["service:home-assistant"]["since"] == T0   # the same incident
+
+
+def test_hung_guest_carries_service_incidents_without_fixed():
+    fake = Fake()
+    fake.probe = (0, GOOD_PROBE.replace("port 3000 200", "port 3000 000"))
+    _alerted(fake, (0, 6))
+    fake.probe = (255, "")
+    assert run(fake, minutes=8) == []
+    assert "service:finance" in json.loads((g.STATE_DIR / "last-tick.json").read_text())["problems"]
+
+
+def test_failed_limactl_does_not_fix_a_stopped_vm():
+    fake = Fake()
+    fake.status = "Stopped"
+    run(fake, mode="observe", minutes=0)
+    fake.list_rc = None                # Lima cannot say: status Unknown
+    assert run(fake, mode="observe", minutes=2) == []
+    assert "vm-stopped" in json.loads((g.STATE_DIR / "state.json").read_text())["incidents"]
+
+
+def test_failed_df_and_pmset_do_not_fix_mac_problems():
+    fake = Fake()
+    fake.mac_free_kb = 6 * GB
+    fake.batt = "Now drawing from 'UPS Power'\n -Eaton 5E\t64%; discharging"
+    assert len(run(fake, minutes=0)) == 2
+    fake.df_rc, fake.pmset_rc = 1, 1
+    assert run(fake, minutes=2) == []
+    fake.df_rc, fake.pmset_rc = 0, 0
+    fake.mac_free_kb = 30 * GB
+    fake.batt = "Now drawing from 'AC Power'\n -Eaton 5E\t70%; charging"
+    assert sorted(run(fake, minutes=4)) == [
+        "FIXED after 4 min: the Mac mini is no longer on its UPS battery.",
+        "FIXED after 4 min: the Mac mini's disk is back to 30 GB free (it fell to 6 GB).",
+    ]
+
+
+def test_an_incident_with_no_check_left_is_dropped_quietly():
+    """Old state can hold a key no check makes any more (the old 'lima' key)."""
+    g.save_json(g.STATE_DIR / "state.json", {"incidents": {
+        "lima": {"since": T0 - 600, "alerted": True, "reminded": T0 - 600, "text": "x"}}})
+    assert run(Fake(), minutes=0) == []
+    assert json.loads((g.STATE_DIR / "last-tick.json").read_text())["problems"] == []
 
 
 def test_battery_fixed_names_the_problem():
@@ -411,3 +497,19 @@ def test_fixed_text_survives_damaged_keys_and_readings():
     obs = {"guest": {"disk_pct": "81"}}
     assert g.fixed_text("vm-disk", {"worst": 100}, obs) == \
         "the server's disk alarm cleared, but I have no current reading (it reached 100%)."
+
+
+def test_an_unconfirmed_problem_is_not_carried_through_an_outage():
+    """A one-tick service blip, then hours without a reading: when the server is
+    back and the service is slow, the confirm delay starts again."""
+    fake = Fake()
+    fake.probe = (0, GOOD_PROBE.replace("port 3000 200", "port 3000 000"))
+    assert run(fake, minutes=0) == []
+    fake.probe = (255, "")
+    assert run(fake, minutes=2) == []
+    run(fake, minutes=120)                             # the guest hang alerts on its own
+    fake.probe = (0, GOOD_PROBE.replace("port 3000 200", "port 3000 000"))
+    msgs = run(fake, minutes=122)
+    assert not any("finance" in m for m in msgs)
+    state = json.loads((g.STATE_DIR / "state.json").read_text())
+    assert state["incidents"]["service:finance"]["since"] == T0 + 122 * 60

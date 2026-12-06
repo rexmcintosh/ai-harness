@@ -13,7 +13,9 @@ Rules (version 1):
   outage alerts. An expired pause is removed and reported.
 - Mode "observe" (the default) alerts but never acts. Mode "start" may start the VM.
 - Messages only when something changes, one reminder every 6 hours, and a "fixed"
-  message when it clears.
+  message when it clears. A problem whose check could not run this tick (guest hung,
+  VM stopped or starting, a command failed) stays open unchanged: no reading is not a
+  good reading, so it is judged again when a reading comes back.
 
 Commands: tick | status | pause MINUTES [REASON] | resume | test-alert
 """
@@ -374,6 +376,34 @@ def fixed_text(key: str, inc: dict, obs: dict) -> str:
     return CLEARED.get(base, f"{key} is OK again.")
 
 
+def judged(key: str, obs: dict, in_grace: bool):
+    """Did this tick's checks judge `key`? True: its check ran, so a missing key means it
+    cleared. False: its check could not run (guest hung, VM stopped or starting, a
+    command failed), so the open incident carries forward unchanged. None: no check
+    makes this key any more (old state), so the incident is dropped without a message."""
+    base = key.split(":")[0]
+    status = obs.get("status")
+    running = status == "Running"
+    guest = obs.get("guest")
+    if base == "vm-stopped":
+        return status != "Unknown"          # limactl failed: no status reading
+    if base == "vm-status":
+        return True                          # a bad status is itself this problem
+    if base == "guest":
+        return running and not in_grace
+    if base == "service":
+        return running and guest is not None and not in_grace
+    if base == "tailnet":
+        return running and guest is not None and not in_grace and obs.get("tailnet") is not None
+    if base == "vm-disk":
+        return running and guest is not None and number(guest.get("disk_pct")) is not None
+    if base == "mac-disk":
+        return obs.get("mac_free_gb") is not None
+    if base == "battery":
+        return obs.get("power") is not None
+    return None
+
+
 def confirm_s(key: str) -> int:
     return CONFIRM.get(key.split(":")[0], 0)
 
@@ -450,14 +480,28 @@ def tick(runner: Runner, cfg: dict, t: float, lock_held: bool) -> list:
             messages.append(f"STILL A PROBLEM after {hours:.0f} h: {text}")
             inc["reminded"] = t
         new_incidents[key] = inc
+    not_checked = []
     for key, inc in incidents.items():
-        if key not in new_incidents and inc.get("alerted"):
+        if key in new_incidents:
+            continue
+        seen = judged(key, obs, in_grace)
+        if seen is None:
+            log(f"dropped incident {key}: no check makes it any more")
+            continue
+        if not seen:
+            if inc.get("alerted"):
+                new_incidents[key] = inc   # no reading this tick: judge it again when one comes back
+                not_checked.append(key)
+            # not yet alerted: forget it (no blip either); a later bad reading
+            # starts its confirm delay afresh
+            continue
+        if inc.get("alerted"):
             if paused and outage_key(key):
                 new_incidents[key] = inc   # judge it again after the pause
                 continue
             minutes = (t - inc["since"]) / 60
             messages.append(f"FIXED after {minutes:.0f} min: {fixed_text(key, inc, obs)}")
-        elif key not in new_incidents and not inc.get("alerted"):
+        else:
             blips = state.get("blips", 0) + 1
             state["blips"] = blips
 
@@ -467,7 +511,8 @@ def tick(runner: Runner, cfg: dict, t: float, lock_held: bool) -> list:
     save_json(STATE_DIR / "state.json", state)
     save_json(STATE_DIR / "last-tick.json", {
         "time": t, "mode": cfg.get("mode"), "paused": paused, "status": obs["status"],
-        "problems": sorted(new_incidents), "starts_24h": len(starts)})
+        "problems": sorted(new_incidents), "not_checked": sorted(not_checked),
+        "starts_24h": len(starts)})
     return messages
 
 

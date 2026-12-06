@@ -23,6 +23,13 @@ the disk checks it gives the current reading and the worst one, for example "the
 disk is back to 81% full (it reached 100%)". It never repeats the old bad reading as if it
 were current. A problem that clears before its delay counts as a blip.
 
+FIXED needs a good reading. When a check cannot run on a tick (the guest is hung, the VM
+is stopped or still starting, or `limactl`, `df` or `pmset` fails), its open problem stays
+open unchanged, with no message. (A problem still inside its confirm delay is forgotten
+instead, and starts its delay again at the next bad reading.) It is judged again when a reading comes back: a good
+reading sends FIXED, a bad one just continues the same incident (no new PROBLEM).
+`last-tick.json` lists these under `not_checked`; they stay in `problems` too.
+
 ## Planned work
 
 On the mini: `~/.local/bin/mini-guard pause 30 "memory change"` (at most 2 hours),
