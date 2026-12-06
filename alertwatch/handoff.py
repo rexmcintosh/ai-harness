@@ -61,6 +61,8 @@ def _branch(item: dict, step: str) -> str:
 
 def inspect(cfg, item) -> dict | None:
     """The handoff for one needs_rex item, or None when it stays a phone ask."""
+    if isinstance(item, str):
+        item = {"step": item}           # an old plain line: its branch is checked too
     if not isinstance(item, dict):
         return None
     norm = asks.normalize(item)

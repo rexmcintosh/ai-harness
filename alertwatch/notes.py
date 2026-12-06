@@ -54,6 +54,7 @@ def run_note(record: dict) -> str | None:
     handed_line = rex_line([h for h in handed if h.get("new")])
     actions = [a for a in result.get("actions") or [] if isinstance(a, dict)]
     if (handed and not rex and all(v in QUIET_VERDICTS + ("needs_rex",) for v in verdicts)
+            and verdicts.count("needs_rex") <= len(handed)
             and all(a.get("kind") == "branch_only" for a in actions)
             and not asks and not closed and not problems):
         # Only work for a Claude session: one short line the first time, then nothing.

@@ -46,6 +46,7 @@ ABOUT_MAX = 40
 SAY_MAX = 100
 KEEP_CLOSED_S = 30 * 86400
 LIST_MAX = 6
+REMINDER_MAX = 20         # one reminder a day: it names this many before "and N more"
 ID_RE = re.compile(r"\bA(\d{1,6})\b", re.IGNORECASE)
 OPEN, APPROVED = "open", "approved"
 CLOSE_WHY = ("done", "replaced", "not_needed")
@@ -435,7 +436,7 @@ def reminder(cfg, now: float, send=None) -> str | None:
     One combined message, at most one a day (Lisbon date): it is due when an open
     ask has waited ask_remind_first_s since Rex last saw it (in a note, a reply or
     a reminder), or when there is news (an ask expired, a yes never started, a run
-    did not finish). It lists the open asks (LIST_MAX, then a count). Ages are acted on at any hour; the
+    did not finish). It lists the open asks (REMINDER_MAX, then a count). Ages are acted on at any hour; the
     message waits for the end of the quiet hours. An ask that expires is filed for
     the Chief of Staff. The day, the clocks and the "told" marks move only when
     `send` did not answer "failed" (no `send`: the text is only returned,
@@ -476,7 +477,7 @@ def reminder(cfg, now: float, send=None) -> str | None:
         # message of the day never leaves an ask out.
         listed = waiting if (due or told) else []
         text = _reminder_text(listed, told)
-        shown_ids, told_ids = [a["id"] for a in listed][:LIST_MAX], [a["id"] for a in told]
+        shown_ids, told_ids = [a["id"] for a in listed][:REMINDER_MAX], [a["id"] for a in told]
     if not text or send is None:
         return text
     if send(text) == "failed":     # uncertain may have arrived: never sent again
@@ -514,7 +515,7 @@ def _reminder_text(due: list[dict], told: list[dict]) -> str | None:
         return None
     out = []
     if due:
-        out += ["Reminder.", *waiting_block(due[:LIST_MAX], max(0, len(due) - LIST_MAX))]
+        out += ["Reminder.", *waiting_block(due[:REMINDER_MAX], max(0, len(due) - REMINDER_MAX))]
     groups = (("expired", "Closed with no answer: {ids}. Sent to the Chief of Staff."),
               ("restarted", "{ids} never started because alert-watch was down. "
                             "Reply yes {first} if you still want it."),

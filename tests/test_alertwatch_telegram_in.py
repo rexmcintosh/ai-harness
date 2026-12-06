@@ -369,7 +369,7 @@ def test_a_step_too_long_is_refused_not_cut():
 
 def test_a_long_reminder_counts_the_rest_instead_of_a_second_message(cfg):
     t0 = _lisbon(9)
-    made = [add_ask(cfg, f"step {i}", now=t0) for i in range(asks.LIST_MAX + 2)]
+    made = [add_ask(cfg, f"step {i}", now=t0) for i in range(asks.REMINDER_MAX + 2)]
     first = rem(cfg, t0 + 7200)
     assert made[-1]["id"] not in first and "and 2 more: reply list." in first
     assert rem(cfg, t0 + 7260) is None

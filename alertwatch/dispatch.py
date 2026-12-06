@@ -482,7 +482,8 @@ def retry_handoffs(cfg: Config, st: dict, now: float) -> None:
             _log(now, f"{rid}: filed the handoff as {path.name}")
             # Filed now: the asks an earlier run left open on its topic close, as they
             # would have if the first write had worked.
-            asks.hand_off(cfg.state_dir, [item["handoff"].get("about") or ""], [], rid, now)
+            asks.hand_off(cfg.state_dir, [item["handoff"].get("topic") or item["handoff"].get("about") or ""],
+                          [], rid, now)
         except OSError:
             left.append(item)
         except (KeyError, TypeError, AttributeError) as exc:
@@ -948,7 +949,7 @@ def _dispatch(cfg: Config, dry_run: bool, now: Callable[[], float]) -> int:
         record["asks_closed"] = asks.close(state, parsed["closes"], run_id, ended)
         # Only a filed handoff closes asks: one still waiting for its file leaves them
         # as they are (a yes-ask opens again), so nothing disappears before it is kept.
-        record["asks_handed"] = asks.hand_off(state, [h["about"] for h in record["handoffs"] if h.get("issue")],
+        record["asks_handed"] = asks.hand_off(state, [h.get("topic") or h["about"] for h in record["handoffs"] if h.get("issue")],
                                               yes_ids, run_id, ended)
         record["asks_kept"] = _yes_not_done(record)
         record["asks_again"] = asks.kept_for_note(state, record["asks_kept"])

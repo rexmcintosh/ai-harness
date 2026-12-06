@@ -122,8 +122,7 @@ its prompt and closes the ones it finished or replaced (`closes`).
 Reminders (since 2026-12-06): one combined message, at most one a day (Lisbon
 date, `reminded_on` in `asks.json`), never in `quiet_hours` (22:00 to 08:00
 Lisbon). It goes out once an open ask has waited `ask_remind_first_s` (2 h) since
-Rex last saw it, lists the open asks (the first six, then "and N more: reply
-list"), and carries the day's news (an ask that
+Rex last saw it, lists the open asks (up to twenty, then "and N more: reply list"), and carries the day's news (an ask that
 expired, a yes that never started, a run that did not finish). A refused send
 does not use up the day. Any message the bot sends that names an open ask (a
 note, a reply, `list`) restarts that ask's wait. An ask with no answer closes

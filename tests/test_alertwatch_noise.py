@@ -252,6 +252,48 @@ def test_a_yes_run_that_ends_in_a_handoff_closes_the_ask(env, monkeypatch):
     assert "Waiting on you" not in sent(env)[0]["text"]
 
 
+def test_a_long_topic_yes_run_that_ends_in_a_handoff_closes_the_ask(env, monkeypatch):
+    cfg = env["cfg"]
+    make_repo(cfg.projects_dir, "ai-harness", "alertwatch/r1-quiet-note", "alertwatch/result.py")
+    about = "alert-watch quiet runs with a blank note are counted as failed runs"   # over 40 characters
+    (a,) = asks.add(env["state"], [{"ask": "Put it live", "about": about, "changes": ["code"],
+                                    "step": "Merge branch alertwatch/r1-quiet-note into ai-harness main."}],
+                    "r0", time.time())
+    with asks.locked(env["state"]) as data:
+        asks.find(data, a["id"]).update(status="approved", approved_at=time.time())
+    inbox.ensure_dirs(env["state"])
+    inbox.add_entry(env["state"], f"do it: {a['step']}", dispatch.REX_SOURCE, eid=f"tg-9-{a['id']}",
+                    chat_id="7735693897", extra={"tg_date": int(time.time()), "ask_id": a["id"]})
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "asks")
+    monkeypatch.setenv("FAKE_NEEDS", json.dumps([
+        {"ask": "Put it live", "about": about, "changes": ["code"],
+         "step": "Merge branch alertwatch/r1-quiet-note into ai-harness main."}]))
+    go(env, mode="act")
+    assert asks.get(env["state"], a["id"])["status"] == "handed_off"
+
+
+def test_a_plain_string_naming_a_denied_branch_is_a_handoff(cfg):
+    make_repo(cfg.projects_dir, "ai-harness", "alertwatch/r1-x", "watchdog/run.py")
+    phone, (h,) = handoff.split(cfg, ["Merge branch alertwatch/r1-x into ai-harness main."])
+    assert phone == [] and h["denied"] == ["watchdog/run.py"]
+
+
+def test_a_second_report_with_its_own_story_keeps_the_note():
+    # Two reports: one ended in a handoff already filed, the other needs Rex but asks
+    # nothing (a blocker explained in the note). The note must still go out.
+    rec = {"result": {"note": "The meet site is down; nothing to do until it is back.",
+                      "entries": [{"id": "1", "verdict": "needs_rex"}, {"id": "2", "verdict": "needs_rex"}]},
+           "handoffs": [{"ask": "x", "about": "y", "issue": "/p", "new": False}]}
+    assert notes.run_note(rec) == "The meet site is down; nothing to do until it is back."
+
+
+def test_the_daily_reminder_names_up_to_twenty_asks(cfg):
+    made = [asks.add(cfg.state_dir, [{"ask": f"Ask {i}", "about": f"t{i}", "step": f"Step {i}."}], "r",
+                     _lisbon(3, 8))[0] for i in range(12)]
+    text = rem(cfg, _lisbon(3, 11))
+    assert all(a["id"] in text for a in made) and "more: reply list" not in text
+
+
 def test_an_open_phone_ask_on_the_handed_off_topic_closes(cfg):
     (a,) = asks.add(cfg.state_dir, [{"ask": "x", "about": "alert-watch blank note", "step": "Merge it."}],
                     "r0", time.time())
@@ -329,7 +371,7 @@ def test_a_new_ask_waits_for_tomorrow_once_today_is_used(cfg):
 
 def test_every_open_ask_is_listed_with_a_count_for_the_rest(cfg):
     made = [asks.add(cfg.state_dir, [{"ask": f"Ask {i}", "about": f"t{i}", "step": f"Step {i}."}], "r",
-                     _lisbon(3, 8))[0] for i in range(asks.LIST_MAX + 2)]
+                     _lisbon(3, 8))[0] for i in range(asks.REMINDER_MAX + 2)]
     text = rem(cfg, _lisbon(3, 11))
     assert made[0]["id"] in text and "and 2 more: reply list." in text
     assert rem(cfg, _lisbon(3, 11, 1)) is None
