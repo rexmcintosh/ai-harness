@@ -823,11 +823,14 @@ def _dispatch(cfg: Config, dry_run: bool, now: Callable[[], float]) -> int:
                   session_id=str((data or {}).get("session_id") or ""),
                   leftovers_killed=run.get("leftovers_killed", 0),
                   helper_actions=[a for a in ledger.actions(state) if a.get("run_id") == run_id])
-    parsed = parse_result(str((data or {}).get("result") or "")) if data else None
+    parsed = (parse_result(str((data or {}).get("result") or ""), quiet_blank_ok=not rex_looks)
+              if data else None)
     clean = data is not None and not run["timed_out"] and run["rc"] == 0 and not data.get("is_error")
     ignored = bool(parsed) and not clean
     if ignored:
         parsed = None  # a result block from a run that failed or timed out is not a success
+    if parsed and not parsed["note"]:
+        _log(ended, f"{run_id}: quiet run left its note blank (accepted; POLICY.md asks for one)")
     hit, until = (False, None) if parsed else usage_limit(data, run["stdout"], run["stderr"])
     login = not parsed and not hit and login_failed(data, run["stdout"], run["stderr"])
     idle = proved_idle(data) and not run["timed_out"]

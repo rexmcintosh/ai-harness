@@ -109,3 +109,38 @@ def test_an_invalid_api_key_is_not_a_login_problem():
     assert not login_failed({"is_error": True, "result": "Invalid API key"}, "", "")
     assert not login_failed({"is_error": True, "result": "Invalid API key \u00b7 Please run /login"}, "", "")
     assert not login_failed({"is_error": True, "result": "Failed to authenticate: invalid API key"}, "", "")
+
+
+def _quiet_run(note):
+    # The shape of run 20261205T183601Z-c22f45: one quiet verdict, nothing done,
+    # and a blank note because the policy said a quiet run "sends no note".
+    return block({"entries": [{"id": "r1", "verdict": "not_a_failure", "run_ref": None}],
+                  "actions": [], "merges": [], "pending_checks": [], "needs_rex": [],
+                  "closes": [], "note": note, "details": "Saw the writer healthy."})
+
+
+def test_a_quiet_run_may_leave_the_note_blank():
+    for note in ("", "   "):
+        got = parse_result(_quiet_run(note), quiet_blank_ok=True)
+        assert got is not None
+        assert got["note"] == ""
+        assert got["details"] == "Saw the writer healthy."
+
+
+def test_a_blank_note_is_still_refused_when_not_allowed_or_not_quiet():
+    # Rex's own message always needs an answer, so the caller turns this off.
+    assert parse_result(_quiet_run("")) is None
+    base = {"entries": [{"id": "r1", "verdict": "not_a_failure"}], "note": ""}
+    for extra in ({"entries": [{"id": "r1", "verdict": "fixed"}]},
+                  {"entries": [{"id": "r1", "verdict": "same_as_run"}, {"id": "r2", "verdict": "needs_rex"}]},
+                  {"entries": []},
+                  {"entries": ["not a dict"]},
+                  {"actions": [{"kind": "restart"}]},
+                  {"merges": [{"repo": "x"}]},
+                  {"pending_checks": [{"repo": "x"}]},
+                  {"needs_rex": [{"ask": "a"}]},
+                  {"closes": [{"id": "A1"}]}):
+        assert parse_result(block({**base, **extra}), quiet_blank_ok=True) is None
+    assert parse_result(block({"note": ""}), quiet_blank_ok=True) is None
+    assert parse_result(block({"entries": [{"id": "r1", "verdict": "not_a_failure"}]}),
+                        quiet_blank_ok=True) is None
