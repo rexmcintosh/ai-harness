@@ -23,6 +23,7 @@ class Fake(g.Runner):
         self.batt = "Now drawing from 'AC Power'\n -Eaton 5E\t100%; charging"
         self.boot = T0 - 86400
         self.kick = 0
+        self.mac_free_kb = 40000000
         self.calls = []
 
     def run(self, argv, timeout):
@@ -34,7 +35,8 @@ class Fake(g.Runner):
         if argv[1] == "ping":
             return self.ping, ""
         if argv[0] == "/bin/df":
-            return 0, "Filesystem 1024-blocks Used Available Capacity\n/dev/disk3s5 239000000 170000000 40000000 81% /\n"
+            return 0, ("Filesystem 1024-blocks Used Available Capacity\n"
+                       f"/dev/disk3s5 239000000 170000000 {self.mac_free_kb} 81% /\n")
         if argv[0] == "/usr/bin/pmset":
             return 0, self.batt
         if argv[0] == "/usr/sbin/sysctl":
@@ -182,7 +184,7 @@ def test_service_down_alerts_once_then_reminds_then_fixed():
     assert len(remind) == 1 and remind[0].startswith("STILL A PROBLEM")
     fake.probe = (0, GOOD_PROBE)
     fixed = run(fake, minutes=6 + 6 * 60 + 2)
-    assert len(fixed) == 1 and fixed[0].startswith("FIXED")
+    assert fixed == ["FIXED after 368 min: Home Assistant answers on the server again."]
 
 
 def test_short_blip_sends_nothing():
@@ -332,3 +334,80 @@ def test_heartbeat_sends_own_client_name(tmp_path, monkeypatch):
     g.heartbeat({}, opener=lambda *a, **k: 1 / 0)      # no URL: nothing sent
     g.heartbeat({"healthcheck_url": "http://example.test/p", "healthcheck_token": "t"},
                 opener=lambda *a, **k: 1 / 0)          # never send the secret over plain http
+
+
+GB = 1024 * 1024
+
+
+def vm_disk(fake, pct):
+    fake.probe = (0, GOOD_PROBE.replace("disk 72%", f"disk {pct}%"))
+
+
+def test_vm_disk_fixed_shows_the_current_reading_and_the_peak():
+    fake = Fake()
+    msgs = []
+    for minute, pct in ((0, 92), (2, 100), (4, 95)):
+        vm_disk(fake, pct)
+        msgs += run(fake, minutes=minute)
+    assert msgs == ["PROBLEM: The server's disk is 92% full."]
+    vm_disk(fake, 81)
+    fixed = run(fake, minutes=72)
+    assert fixed == ["FIXED after 72 min: the server's disk is back to 81% full (it reached 100%)."]
+    assert "is 100% full" not in fixed[0] and "is 95% full" not in fixed[0]
+
+
+def test_mac_disk_fixed_shows_the_current_reading_and_the_low_point():
+    fake = Fake()
+    msgs = []
+    for minute, gb in ((0, 8), (2, 6), (4, 9)):
+        fake.mac_free_kb = gb * GB
+        msgs += run(fake, minutes=minute)
+    assert msgs == ["PROBLEM: The Mac mini has only 8 GB of disk left."]
+    fake.mac_free_kb = 26 * GB
+    fixed = run(fake, minutes=38)
+    assert fixed == ["FIXED after 38 min: the Mac mini's disk is back to 26 GB free (it fell to 6 GB)."]
+
+
+def test_vm_disk_fixed_without_a_reading_never_claims_a_number_is_current():
+    fake = Fake()
+    vm_disk(fake, 97)
+    run(fake, minutes=0)
+    fake.probe = (255, "")             # the guest stops answering, so no disk reading
+    fixed = run(fake, minutes=4)
+    assert fixed == ["FIXED after 4 min: the server's disk alarm cleared, but I have no current reading (it reached 97%)."]
+
+
+def test_battery_fixed_names_the_problem():
+    fake = Fake()
+    fake.batt = "Now drawing from 'UPS Power'\n -Eaton 5E\t64%; discharging"
+    run(fake, minutes=0)
+    fake.batt = "Now drawing from 'AC Power'\n -Eaton 5E\t70%; charging"
+    assert run(fake, minutes=10) == ["FIXED after 10 min: the Mac mini is no longer on its UPS battery."]
+
+
+def test_fixed_works_with_old_state_that_has_no_peak():
+    """The live state.json holds incidents saved before the peak was stored."""
+    g.save_json(g.STATE_DIR / "state.json", {"incidents": {
+        "vm-disk": {"since": T0 - 600, "alerted": True, "reminded": T0 - 600,
+                    "text": "The server's disk is 100% full."},
+        "mac-disk": {"since": T0 - 600, "alerted": True, "reminded": T0 - 600,
+                     "text": "The Mac mini has only 6 GB of disk left.", "worst": "bad"}}})
+    fixed = run(Fake(), minutes=0)
+    assert sorted(fixed) == [
+        "FIXED after 10 min: the Mac mini's disk is back to 38 GB free.",
+        "FIXED after 10 min: the server's disk is back to 72% full.",
+    ]
+
+
+def test_fixed_text_survives_damaged_keys_and_readings():
+    assert g.fixed_text("service", {}, {}) == "service is OK again."
+    assert g.fixed_text("service:t3", {}, {}) == "T3 Code answers on the server again."
+    assert g.worse("vm-disk", 95, "72") == 95
+    assert g.worse("mac-disk", float("nan"), 6.0) == 6.0
+    assert g.worse("mac-disk", -3, 6.0) == 6.0
+    assert g.worse("battery", 1, 2) is None
+    assert g.fixed_text("mac-disk", {"worst": 6.2}, {"mac_free_gb": None}) == \
+        "the Mac mini's disk alarm cleared, but I have no current reading (it fell to 6 GB)."
+    obs = {"guest": {"disk_pct": "81"}}
+    assert g.fixed_text("vm-disk", {"worst": 100}, obs) == \
+        "the server's disk alarm cleared, but I have no current reading (it reached 100%)."

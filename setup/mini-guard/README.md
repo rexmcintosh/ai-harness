@@ -18,7 +18,10 @@ reports. Design: [docs/uptime-design-2026-11-27.md](../../docs/uptime-design-202
 
 Slow-start problems are ignored for 10 minutes after the mini boots or the guard starts
 the VM. Messages go out only when something changes, with one reminder every 6 hours and
-a "FIXED" note when it clears. A problem that clears before its delay counts as a blip.
+a "FIXED" note when it clears. The FIXED note names the problem and says it cleared. For
+the disk checks it gives the current reading and the worst one, for example "the server's
+disk is back to 81% full (it reached 100%)". It never repeats the old bad reading as if it
+were current. A problem that clears before its delay counts as a blip.
 
 ## Planned work
 
@@ -62,4 +65,5 @@ set `"mode": "start"` in the config after the drills pass.
 healthy, stopped then started then fixed, watch-only, start limit and its reset, failed
 start, cooldown, booting mini, pause, expired and too-long pause, maintenance lock, hung
 guest, service down with reminder and fix, blip, Tailscale-only problem, battery and
-disk, broken Lima status, Telegram down (outbox), and the token kept off command lines.
+disk, FIXED wording for both disks (current reading and worst one, missing reading, old
+state), broken Lima status, Telegram down (outbox), and the token kept off command lines.

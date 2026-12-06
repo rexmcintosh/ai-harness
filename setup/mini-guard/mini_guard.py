@@ -307,6 +307,73 @@ def problems(obs: dict, in_grace: bool) -> dict:
     return found
 
 
+def number(value):
+    """value if it is a finite number 0 or more, else None (old or damaged state, odd output)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value \
+            or value in (float("inf"), float("-inf")) or value < 0:
+        return None
+    return value
+
+
+def reading(key: str, obs: dict):
+    """The current number behind a disk problem (VM disk % used, Mac GB free), or None."""
+    if key == "vm-disk":
+        guest = obs.get("guest") or {}
+        return number(guest.get("disk_pct"))
+    if key == "mac-disk":
+        return number(obs.get("mac_free_gb"))
+    return None
+
+
+def worse(key: str, a, b):
+    """The worse of two readings: more VM disk used, or less Mac disk free."""
+    a, b = number(a), number(b)
+    if a is None:
+        return b
+    if b is None:
+        return a
+    if key == "vm-disk":
+        return max(a, b)
+    if key == "mac-disk":
+        return min(a, b)
+    return None
+
+
+# What a FIXED message says for each kind of problem. It names the problem and says it
+# cleared. It never repeats the last bad reading as if it were current.
+CLEARED = {
+    "vm-stopped": "the server (bebop-vm) is no longer stopped.",
+    "vm-status": "Lima no longer reports a bad status for the server.",
+    "guest": "the server answers again.",
+    "tailnet": "the Mac mini reaches the server over Tailscale again.",
+    "battery": "the Mac mini is no longer on its UPS battery.",
+    "lima": "the Lima problem is OK again.",
+}
+
+
+def fixed_text(key: str, inc: dict, obs: dict) -> str:
+    """The FIXED line: the problem, that it cleared, and the current good reading if any."""
+    base = key.split(":")[0]
+    worst = number(inc.get("worst"))  # old or damaged state: say nothing about the peak
+    now_value = reading(key, obs)
+    if key == "vm-disk":
+        was = f" (it reached {worst:.0f}%)" if worst is not None else ""
+        if now_value is not None:
+            return f"the server's disk is back to {now_value:.0f}% full{was}."
+        return f"the server's disk alarm cleared, but I have no current reading{was}."
+    if key == "mac-disk":
+        was = f" (it fell to {worst:.0f} GB)" if worst is not None else ""
+        if now_value is not None:
+            return f"the Mac mini's disk is back to {now_value:.0f} GB free{was}."
+        return f"the Mac mini's disk alarm cleared, but I have no current reading{was}."
+    if base == "service":
+        service = key.partition(":")[2]
+        if service:
+            name = SERVICES.get(service, (service, 0))[0]
+            return f"{name} answers on the server again."
+    return CLEARED.get(base, f"{key} is OK again.")
+
+
 def confirm_s(key: str) -> int:
     return CONFIRM.get(key.split(":")[0], 0)
 
@@ -368,6 +435,9 @@ def tick(runner: Runner, cfg: dict, t: float, lock_held: bool) -> list:
             continue
         inc = incidents.get(key) or {"since": t, "alerted": False, "reminded": 0}
         inc["text"] = text
+        value = reading(key, obs)
+        if value is not None:
+            inc["worst"] = worse(key, inc.get("worst"), value)
         note = action_note if key == "vm-stopped" else None
         if not inc["alerted"] and t - inc["since"] >= confirm_s(key):
             messages.append(f"PROBLEM: {text}" + (f" {note}" if note else ""))
@@ -386,7 +456,7 @@ def tick(runner: Runner, cfg: dict, t: float, lock_held: bool) -> list:
                 new_incidents[key] = inc   # judge it again after the pause
                 continue
             minutes = (t - inc["since"]) / 60
-            messages.append(f"FIXED after {minutes:.0f} min: {inc.get('text', key)}")
+            messages.append(f"FIXED after {minutes:.0f} min: {fixed_text(key, inc, obs)}")
         elif key not in new_incidents and not inc.get("alerted"):
             blips = state.get("blips", 0) + 1
             state["blips"] = blips
