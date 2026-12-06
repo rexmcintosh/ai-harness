@@ -34,16 +34,27 @@ only; see [MESH-ONLY-LOCKDOWN.md](MESH-ONLY-LOCKDOWN.md)).
     `~/.t3/bin/t3 pair --label bebop-vm-agents` (over `ssh rexmcintosh@rexmb`),
     then here `t3 environment link https://rexmb.taila64e8f.ts.net
     --pairing-code <token> --access full-access`. Never print the token. The Mac
-    also has the Antigravity provider on (Gemini 4 Neon); the VM does not.
-  - **Copywriting goes to Gemini Neon (2026-12-03):** Rex's rule in both machines'
-    `~/.claude/CLAUDE.md` ("Copywriting goes to Gemini Neon"). VM agents hand copy
-    drafts to Neon on the Mac with `delegate_task`, target environmentId
-    `263ba930-8bf0-4220-a2a8-eab8d46014c8`, projectId
-    `cc7237fb-a8c4-4b74-9833-528ce254514d` (Mac "No project"), provider
-    `antigravity`, model `gemini-4-neon`. The VM has no `agy` and no Google login,
-    so this route needs the Mac awake; otherwise Claude writes and says so.
-    `~/.claude/delegate/venice.md` notes the exception. Backups of both CLAUDE.md
-    files: `~/.claude/CLAUDE.md.bak-20261203-neon`.
+    also has the Antigravity provider on (Gemini 4 Neon). Since 2026-12-06   - **Copywriting goes to Gemini Neon (2026-12-03):** Rex's rule in both machines'
+    `~/.claude/CLAUDE.md` ("Copywriting goes to Gemini Neon").
+  - **Neon on the VM (2026-12-06):** the Antigravity CLI 1.5.25 (linux_arm64, from
+    Google's own manifest `antigravity-cli-auto-updater-974169037036.us-central1.run.app/
+    manifests/linux_arm64.json`, sha512 checked) lives at
+    `~/.local/share/antigravity-cli/1.5.25/antigravity`, linked as `~/.local/bin/agy`.
+    Rex signed it in with Google OAuth on 2026-12-06 (token in
+    `~/.gemini/antigravity-cli/`; optional "help improve" data sharing left OFF).
+    `agy models` lists `gemini-4-neon-low|medium|high|xhigh`. Headless use:
+    `~/.local/bin/neon-write [--model ...] < brief` runs `agy -p --output-format json`
+    in an empty temp folder with `~/.config/neon-writer/settings.json` denying
+    `read_file(*)`, `write_file(*)`, `command(*)` and the other file tools (headless mode
+    also auto-denies writes and commands). Web fetch could not be denied by rule; with
+    files blocked there is nothing local to leak. Proven with `env -i HOME PATH` (cron
+    shape): 6 to 9 s for a short piece. T3's `antigravity` provider instance is enabled in
+    `~/.t3/userdata/settings.json` with `config.binaryPath` `/home/dev/.local/bin/agy`
+    (backup `settings.json.bak-before-antigravity`); the iPad app showed no install
+    buttons, so the CLI was installed by hand. Updates: `agy update`, or re-run the
+    manifest download. If the sign-in expires, `agy` with no arguments in a terminal
+    starts the Google OAuth code-paste flow again (Rex pastes the code).
+   files: `~/.claude/CLAUDE.md.bak-20261203-neon`.
   - **Browser control on the MacBook (2026-12-03):** Mac T3 Claude threads get
     Claude in Chrome through the user MCP server `chrome-bridge`
     (`~/.local/bin/claude --claude-in-chrome-mcp`; the name `claude-in-chrome`
