@@ -49,9 +49,9 @@ class Config:
     rex_user_id: str = ""
     reply_max_age_s: int = 21600
     ask_remind_first_s: int = 7200
-    ask_remind_every_s: int = 21600
     ask_max_age_s: int = 172800
     quiet_hours: tuple[int, int] = (22, 8)
+    issues_dir: Path = Path.home() / "projects" / "hq" / "chief-of-staff" / "issues"
 
 
 def load_config(path: Path | None = None, env: Mapping[str, str] | None = None) -> Config:
@@ -92,10 +92,22 @@ def load_config(path: Path | None = None, env: Mapping[str, str] | None = None) 
         rex_user_id=str(raw.get("rex_user_id") or ""),
         reply_max_age_s=max(60, int(raw.get("reply_max_age_s", 21600))),
         ask_remind_first_s=max(600, int(raw.get("ask_remind_first_s", 7200))),
-        ask_remind_every_s=max(1800, int(raw.get("ask_remind_every_s", 21600))),
         ask_max_age_s=max(3600, int(raw.get("ask_max_age_s", 172800))),
         quiet_hours=_quiet_hours(raw.get("quiet_hours", [22, 8])),
+        issues_dir=_issues_dir(raw, env),
     )
+
+
+def _issues_dir(raw: dict, env: Mapping[str, str]) -> Path:
+    """The Chief of Staff issues folder. ALERT_WATCH_ISSUES_DIR wins, read from the
+    process environment too when a caller passes its own env, so a test can never
+    write the real folder."""
+    given = env.get("ALERT_WATCH_ISSUES_DIR") or os.environ.get("ALERT_WATCH_ISSUES_DIR")
+    if given:
+        return Path(given).expanduser()
+    if raw.get("issues_dir"):
+        return Path(str(raw["issues_dir"])).expanduser()
+    return Path.home() / "projects" / "hq" / "chief-of-staff" / "issues"
 
 
 def _quiet_hours(raw) -> tuple[int, int]:

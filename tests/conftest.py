@@ -17,6 +17,10 @@ def _isolate_alert_watch(tmp_path, monkeypatch):
     state dir, so both point at temp paths for every test."""
     monkeypatch.setenv("ALERT_INBOX_DIR", str(tmp_path / "alert-watch-inbox"))
     monkeypatch.setenv("ALERT_WATCH_STATE", str(tmp_path / "alert-watch-state"))
+    # alert-watch files issues for the Chief of Staff; never in the real folder.
+    # load_config reads this from the process environment even when a test passes
+    # its own env, so every test is covered.
+    monkeypatch.setenv("ALERT_WATCH_ISSUES_DIR", str(tmp_path / "cos-issues"))
     monkeypatch.delenv("ALERT_SOURCE", raising=False)
 
 

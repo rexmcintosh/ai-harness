@@ -43,9 +43,9 @@ def test_status_warns_on_old_pause_file(tmp_path, monkeypatch):
     assert s is not None and s.level == "warn" and "7 h" in s.summary
 
 
-def test_failed_newest_run_warns():
-    s = check_alertwatch(None, paused=False, newest_run_status="failed")
-    assert s.level == "warn" and "failed" in s.summary
+def test_failed_newest_run_is_ok():
+    # The dispatcher sends its own failure note; a page here made it three messages.
+    assert check_alertwatch(None, paused=False, newest_run_status="failed").level == "ok"
 
 
 def test_limit_newest_run_is_ok():
@@ -65,8 +65,7 @@ def test_status_reads_inbox_and_runs(tmp_path, monkeypatch):
     now = time.time()
     ledger.write_run(state, {"run_id": "a", "started_at": now - 60, "status": "failed"})
     ledger.write_run(state, {"run_id": "b", "started_at": now - 30, "status": "skipped"})
-    s = run.alertwatch_status(now)
-    assert s.level == "warn" and "failed" in s.summary
+    assert run.alertwatch_status(now).level == "ok"   # a failed run is the dispatcher's to report
 
 
 def test_status_with_paused_file(tmp_path, monkeypatch):

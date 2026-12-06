@@ -117,11 +117,34 @@ itself, with no run (one message may hold several: `yes A1 and yes A2`,
 | `help` | How to answer. |
 
 Any other text is an instruction for a run, as before. A run sees the open asks in
-its prompt and closes the ones it finished or replaced (`closes`). Each open ask is
-reminded on its own clock, and only once the message was sent: first after `ask_remind_first_s` (2 h), then every
-`ask_remind_every_s` (6 h), never in `quiet_hours` (22:00 to 08:00 Lisbon). Any
-message the bot sends that names an open ask (a note, a reply, `list`) restarts
-that ask's clock. An ask with no answer closes after `ask_max_age_s` (48 h).
+its prompt and closes the ones it finished or replaced (`closes`).
+
+Reminders (since 2026-12-06): one combined message, at most one a day (Lisbon
+date, `reminded_on` in `asks.json`), never in `quiet_hours` (22:00 to 08:00
+Lisbon). It goes out once an open ask has waited `ask_remind_first_s` (2 h) since
+Rex last saw it, lists the open asks (the first six, then "and N more: reply
+list"), and carries the day's news (an ask that
+expired, a yes that never started, a run that did not finish). A refused send
+does not use up the day. Any message the bot sends that names an open ask (a
+note, a reply, `list`) restarts that ask's wait. An ask with no answer closes
+after `ask_max_age_s` (48 h) and is filed in the Chief of Staff issues folder
+(config `issues_dir`). An ask opened again after a yes that stopped short starts
+its age and reminder count again.
+
+Handoffs (since 2026-12-06, `alertwatch/handoff.py`): a `needs_rex` item whose
+branch touches a denied path (checked from the branch's diff, never from its
+words), or that the run marks `"session": true`, never becomes a phone ask. The
+dispatcher files one issue per topic in `issues_dir` (README template, with the
+branch, SHA and the run's test result; found again by its `alert-watch key` line,
+so a replay or a later run updates the same file), sends Rex one line the first
+time ("Sent to the Chief of Staff for a session: ..."), and closes open asks on
+that topic as `handed_off`. A file that cannot be written is kept in
+`state.json` (`unfiled_handoffs`) and tried again each pass. The folder is never
+committed from here: the Chief of Staff commits it.
+
+A watchdog page whose every issue is the `alertwatch` check is not looked at
+(rule `watchdog-about-alert-watch` in `alertwatch/rules.py`): a run cannot fix
+alert-watch from inside alert-watch.
 
 The merge helper refuses only unsaved changes in the files the merge (or revert)
 changes; unsaved work in other files of the main checkout stays as it is, so it

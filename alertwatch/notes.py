@@ -35,8 +35,11 @@ def asks_block(asks: list[dict]) -> list[str]:
 
 
 def run_note(record: dict) -> str | None:
-    """A short note: what happened (at most 3 lines), then what waits on Rex: the
+    """A short note: what happened (at most 3 lines), one line for fixes handed to
+    the Chief of Staff, then what waits on Rex: the
     run's new asks and any ask he said yes to that the run did not do (open again).
+    A run whose only outcome is a handoff sends just that one line, and only the
+    first time its issue is filed.
     Closed asks are not listed: he only needs what still waits on him. None when the
     run found nothing new: every verdict quiet, no action, no ask, no ask closed. A
     run on Rex's own message always answers him."""
@@ -46,11 +49,21 @@ def run_note(record: dict) -> str | None:
     closed = [a for a in record.get("asks_closed") or [] if isinstance(a, dict)]
     problems = [str(p) for p in record.get("problems") or []]
     rex = any(e.get("rule") == "rex-reply" for e in record.get("entries") or [] if isinstance(e, dict))
+    handed = [h for h in record.get("handoffs") or [] if isinstance(h, dict)]
+    from .handoff import rex_line
+    handed_line = rex_line([h for h in handed if h.get("new")])
+    actions = [a for a in result.get("actions") or [] if isinstance(a, dict)]
+    if (handed and not rex and all(v in QUIET_VERDICTS + ("needs_rex",) for v in verdicts)
+            and all(a.get("kind") == "branch_only" for a in actions)
+            and not asks and not closed and not problems):
+        # Only work for a Claude session: one short line the first time, then nothing.
+        return handed_line
     if (not rex and all(v in QUIET_VERDICTS for v in verdicts) and not result.get("actions")
             and not asks and not closed and not problems):
         return None
     lines = headline(result.get("note"))
     lines += [f"Problem: {p[:300]}" for p in problems[:3]]
+    lines += [handed_line] if handed_line else []
     lines += asks_block(asks)
     return "\n".join(lines).strip() or None
 

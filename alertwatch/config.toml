@@ -10,13 +10,17 @@ watch_chats = ["7735693897"]
 rex_user_id = "7735693897"
 # A message older than this never starts a run (after the VM or the job was down).
 reply_max_age_s = 21600
-# Asks (the A7 lines in a note, alertwatch/asks.py). The first reminder comes this
-# long after the ask, then one every ask_remind_every_s, never in the quiet hours
-# (Lisbon time, start and end hour). An ask with no answer closes after ask_max_age_s.
+# Asks (the A7 lines in a note, alertwatch/asks.py). An ask is reminded once it has
+# waited ask_remind_first_s since Rex last saw it. All due asks go in one combined
+# message, at most one a day (Lisbon date), never in the quiet hours (Lisbon time,
+# start and end hour). An ask with no answer closes after ask_max_age_s and goes to
+# the Chief of Staff issues folder.
 ask_remind_first_s = 7200
-ask_remind_every_s = 21600
 ask_max_age_s = 172800
 quiet_hours = [22, 8]
+# Where a fix only a Claude session can merge (a denied path), and an ask that
+# closed with no answer, are filed for the Chief of Staff (one file per topic).
+issues_dir = "~/projects/hq/chief-of-staff/issues"
 # "diagnose": the run reads and explains only. "act": allowed live steps and merges.
 # "act" since 2026-11-27: Rex's go, the dated section in ~/.claude/CLAUDE.md, and his
 # acceptance of both open gates (no read-only database key, no OS sandbox).

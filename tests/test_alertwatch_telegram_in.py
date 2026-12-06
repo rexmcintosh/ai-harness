@@ -247,11 +247,11 @@ def test_reminder_timing_quiet_hours_and_expiry(cfg):
     assert rem(cfg, t0 + 3600) is None                    # not yet 2 h
     text = rem(cfg, t0 + 7200)
     assert text.startswith("Reminder.\nWaiting on you:\n" + a["id"])
-    assert rem(cfg, t0 + 7200 + 3600) is None             # next one 6 h later
+    assert rem(cfg, t0 + 7200 + 3600 * 6) is None         # one a day (2026-12-06)
     assert rem(cfg, _lisbon(23)) is None                  # quiet hours, though due
     assert rem(cfg, _lisbon(9) + 86400).startswith("Reminder.\nWaiting on you:")
     closed = rem(cfg, t0 + cfg.ask_max_age_s + 3600 * 3)
-    assert closed.endswith(f"Closed with no answer: {a['id']}.")
+    assert closed.endswith(f"Closed with no answer: {a['id']}. Sent to the Chief of Staff.")
     assert asks.get(cfg.state_dir, a["id"])["status"] == "expired"
 
 
@@ -300,14 +300,14 @@ def test_a_reminder_that_was_not_sent_is_tried_again(cfg):
     assert rem(cfg, t0 + 7260).startswith("Reminder.\nWaiting on you:\n" + a["id"])
 
 
-def test_each_ask_is_reminded_on_its_own_clock(cfg):
+def test_open_asks_share_one_reminder(cfg):
+    # Until 2026-12-06 each ask had its own clock, so two asks meant two reminders.
     t0 = _lisbon(9)
     a = add_ask(cfg, now=t0)
     b = add_ask(cfg, "Merge the 9 Coruche stub swimmers.", now=t0 + 3600)
     first = rem(cfg, t0 + 7200)
-    assert a["id"] in first and b["id"] not in first
-    second = rem(cfg, t0 + 3600 + 7200)
-    assert b["id"] in second and a["id"] not in second
+    assert a["id"] in first and b["id"] in first
+    assert rem(cfg, t0 + 3600 + 7200) is None
 
 
 def test_more_on_a_note_two_runs_sent_does_not_guess(cfg):
@@ -351,7 +351,7 @@ def test_an_ask_expires_at_night_and_is_told_in_the_morning(cfg):
         asks.find(data, a["id"]).update(reminders=3, last_reminded_at=_lisbon(21))
     assert rem(cfg, _lisbon(23)) is None
     assert asks.get(cfg.state_dir, a["id"])["status"] == "expired"
-    assert rem(cfg, _lisbon(9) + 86400) == f"Closed with no answer: {a['id']}."
+    assert rem(cfg, _lisbon(9) + 86400) == f"Closed with no answer: {a['id']}. Sent to the Chief of Staff."
     assert rem(cfg, _lisbon(10) + 86400) is None
 
 
@@ -367,13 +367,12 @@ def test_a_step_too_long_is_refused_not_cut():
     assert asks.too_long(["x" * (asks.STEP_MAX + 1), "fine"]) == 1
 
 
-def test_a_reminder_marks_only_the_asks_it_shows(cfg):
+def test_a_long_reminder_counts_the_rest_instead_of_a_second_message(cfg):
     t0 = _lisbon(9)
     made = [add_ask(cfg, f"step {i}", now=t0) for i in range(asks.LIST_MAX + 2)]
     first = rem(cfg, t0 + 7200)
-    assert made[-1]["id"] not in first
-    second = rem(cfg, t0 + 7260)
-    assert made[-1]["id"] in second and made[0]["id"] not in second
+    assert made[-1]["id"] not in first and "and 2 more: reply list." in first
+    assert rem(cfg, t0 + 7260) is None
 
 
 def test_a_crashed_run_gives_back_the_asks_it_closed(cfg):
