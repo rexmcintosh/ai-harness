@@ -50,8 +50,11 @@ only; see [MESH-ONLY-LOCKDOWN.md](MESH-ONLY-LOCKDOWN.md)).
     files blocked there is nothing local to leak. Proven with `env -i HOME PATH` (cron
     shape): 6 to 9 s for a short piece. T3's `antigravity` provider instance is enabled in
     `~/.t3/userdata/settings.json` with `config.binaryPath` `/home/dev/.local/bin/agy`
-    (backup `settings.json.bak-before-antigravity`); the iPad app showed no install
-    buttons, so the CLI was installed by hand. Updates: `agy update`, or re-run the
+    (backup `settings.json.bak-before-antigravity`); T3 now sees it with no constraints,
+    but no T3 Antigravity thread has run yet (untested). The iPad app showed no install
+    buttons, so the CLI was installed by hand. The CLI has its own auto-updater
+    (`~/.gemini/antigravity-cli/updater/`); after an update, re-run a canary (ask it to
+    read a file outside its folder) to prove the deny rule still holds. Updates: `agy update`, or re-run the
     manifest download. If the sign-in expires, `agy` with no arguments in a terminal
     starts the Google OAuth code-paste flow again (Rex pastes the code).
    files: `~/.claude/CLAUDE.md.bak-20261203-neon`.
