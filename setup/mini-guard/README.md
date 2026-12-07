@@ -13,24 +13,28 @@ reports. Design: [docs/uptime-design-2026-11-27.md](../../docs/uptime-design-202
 | VM running but `limactl shell` gets no answer (hung) | 10 minutes | none: a stop acts like a power cut today |
 | T3, Home Assistant, finance or nutrition tracker gives no HTTP answer inside the VM | 6 minutes | none (systemd and Docker restart their own services) |
 | VM fine inside, but the mini cannot reach it over Tailscale | 10 minutes | none |
-| Mac disk under 10 GB free (the server's own disk is the VM watchdog's alarm; the guard only records it as `vm_disk_pct` in `last-tick.json`) | at once | none |
+| Mac disk under 10 GB free | at once | none |
+| Server disk 99% full or more: the backup alarm only. The VM watchdog owns the server disk alarm (warn at 85%, crit at 95%); a disk this full can stop it from saving state or sending. Below 99% the guard only records the reading as `vm_disk_pct` in `last-tick.json` | at once | none |
 | Mac running on its UPS battery | at once | none (low-battery clean stop comes later, after a drill) |
 
 Slow-start problems are ignored for 10 minutes after the mini boots or the guard starts
 the VM. Messages go out only when something changes, with one reminder every 6 hours and
 a "FIXED" note when it clears. The FIXED note names the problem and says it cleared. For
-the disk check it gives the current reading and the worst one, for example "the Mac
-mini's disk is back to 26 GB free (it fell to 6 GB)". It never repeats the old bad reading as if it
-were current. A problem that clears before its delay counts as a blip.
+the disk checks it gives the current reading and the worst one, for example "the Mac
+mini's disk is back to 26 GB free (it fell to 6 GB)" or "the server's disk is under the
+99% backup level again, now 90% full (it reached 100%)". The server one says "under the
+backup level", not "all clear": the watchdog's own alarm may still be open. It never
+repeats the old bad reading as if it were current. A problem that clears before its delay counts as a blip.
 
 FIXED needs a good reading. When a check cannot run on a tick (the guest is hung, the VM
 is stopped or still starting, or `limactl`, `df` or `pmset` fails), its open problem stays
 open unchanged, with no message. (A problem still inside its confirm delay is forgotten
 instead, and starts its delay again at the next bad reading.) It is judged again when a reading comes back: a good
 reading sends FIXED, a bad one just continues the same incident (no new PROBLEM).
-`last-tick.json` lists these under `not_checked`; they stay in `problems` too. An open
-incident of a kind the guard no longer checks (an old server-disk one) is dropped
-without a message.
+`last-tick.json` lists these under `not_checked`; they stay in `problems` too. A guest
+that answers but gives no disk number counts as no reading for the server disk. An open
+incident of a kind the guard no longer checks (an old `vm-disk` one from the 90% alarm
+removed on 2026-12-06) is dropped without a message.
 
 ## Planned work
 
@@ -74,5 +78,6 @@ set `"mode": "start"` in the config after the drills pass.
 healthy, stopped then started then fixed, watch-only, start limit and its reset, failed
 start, cooldown, booting mini, pause, expired and too-long pause, maintenance lock, hung
 guest, service down with reminder and fix, blip, Tailscale-only problem, battery and
-disk, FIXED wording for both disks (current reading and worst one, missing reading, old
-state), broken Lima status, Telegram down (outbox), and the token kept off command lines.
+Mac disk, the server disk backup alarm (98% silent, 99% one PROBLEM then only the 6-hour reminder, not hidden by grace, no FIXED
+without a reading, FIXED with the current reading), FIXED wording for both disks
+(current reading and worst one, missing reading, old state), broken Lima status, Telegram down (outbox), and the token kept off command lines.

@@ -159,7 +159,8 @@ Any line or task not in a table above is a new or changed job and needs a row he
 
 - **The watchdog checks it** (`watchdog/run.py`, `watchdog/triage.py`): MeetTrack
   supervise, ingest, discover and coverage logs (discover and coverage also by
-  age), the off-site backup, disk, services, the Mac mini guard, the `bebop-uptime`
+  age), the off-site backup, disk (since 2026-12-07 mini-guard also sends a backup
+  alarm at 99% or more, when a full disk may stop the watchdog), services, the Mac mini guard, the `bebop-uptime`
   Worker, alert-watch, leftover processes, and since 2026-12-02 the btmm catalogue
   (`last-run.json`) and the ads pull (its log). The weekly Monday line repeats these.
 - **The job alerts by itself:** alert-watch (failure note; pauses after 3 failures),

@@ -48,9 +48,12 @@ BOOT_GRACE_S = 600          # after the mini boots or the VM starts, give it 10 
 START_COOLDOWN_S = 600      # at least 10 minutes between two starts
 REMIND_S = 6 * 3600
 MAC_DISK_MIN_GB = 10
-# No alarm for the server's own disk here: the VM watchdog owns it (one voice per
-# problem; on 3 Dec 2026 four jobs messaged Rex about the same full disk). The guest
-# probe still reads it, for last-tick.json and the log.
+# The server's own disk is the VM watchdog's alarm (one voice per problem in normal
+# operation; on 3 Dec 2026 four jobs messaged Rex about the same full disk). The guard
+# adds a second, independent voice only at 99% or more, on purpose: a full disk can stop
+# the watchdog from saving its state or sending, so the backup must not depend on it.
+# The guest probe also records the reading in last-tick.json.
+VM_DISK_LAST_RESORT_PCT = 99
 
 # How long a problem must last before it becomes an alert (seconds).
 CONFIRM = {
@@ -59,6 +62,7 @@ CONFIRM = {
     "guest": 600,
     "service": 360,
     "tailnet": 600,
+    "vm-disk-full": 0,
     "mac-disk": 0,
     "battery": 0,
     "lima": 0,
@@ -298,6 +302,12 @@ def problems(obs: dict, in_grace: bool) -> dict:
             if obs["tailnet"] is False:
                 found["tailnet"] = ("The server is fine, but the Mac mini cannot reach it over "
                                     "Tailscale, so your devices may not reach it either.")
+        # Not a slow-start problem, so not hidden by grace (judged() matches this).
+        disk = number(obs["guest"].get("disk_pct"))
+        if disk is not None and disk >= VM_DISK_LAST_RESORT_PCT:
+            found["vm-disk-full"] = (
+                f"The server's disk is {disk:.0f}% full. This is the Mac mini's backup alarm: "
+                "a disk this full can stop the server's own watchdog from sending its alert.")
     free = obs.get("mac_free_gb")
     if free is not None and free < MAC_DISK_MIN_GB:
         found["mac-disk"] = f"The Mac mini has only {free:.0f} GB of disk left."
@@ -316,19 +326,23 @@ def number(value):
 
 
 def reading(key: str, obs: dict):
-    """The current number behind a disk problem (Mac GB free), or None."""
+    """The current number behind a disk problem (server disk % used, Mac GB free), or None."""
+    if key == "vm-disk-full":
+        return number((obs.get("guest") or {}).get("disk_pct"))
     if key == "mac-disk":
         return number(obs.get("mac_free_gb"))
     return None
 
 
 def worse(key: str, a, b):
-    """The worse of two readings: less Mac disk free."""
+    """The worse of two readings: more server disk used, or less Mac disk free."""
     a, b = number(a), number(b)
     if a is None:
         return b
     if b is None:
         return a
+    if key == "vm-disk-full":
+        return max(a, b)
     if key == "mac-disk":
         return min(a, b)
     return None
@@ -351,6 +365,12 @@ def fixed_text(key: str, inc: dict, obs: dict) -> str:
     base = key.split(":")[0]
     worst = number(inc.get("worst"))  # old or damaged state: say nothing about the peak
     now_value = reading(key, obs)
+    if key == "vm-disk-full":
+        was = f" (it reached {worst:.0f}%)" if worst is not None else ""
+        if now_value is not None:
+            return (f"the server's disk is under the {VM_DISK_LAST_RESORT_PCT}% backup level again, "
+                    f"now {now_value:.0f}% full{was}.")
+        return f"the server's disk backup alarm cleared, but I have no current reading{was}."
     if key == "mac-disk":
         was = f" (it fell to {worst:.0f} GB)" if worst is not None else ""
         if now_value is not None:
@@ -383,6 +403,8 @@ def judged(key: str, obs: dict, in_grace: bool):
         return running and guest is not None and not in_grace
     if base == "tailnet":
         return running and guest is not None and not in_grace and obs.get("tailnet") is not None
+    if base == "vm-disk-full":
+        return running and guest is not None and number(guest.get("disk_pct")) is not None
     if base == "mac-disk":
         return obs.get("mac_free_gb") is not None
     if base == "battery":
