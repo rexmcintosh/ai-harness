@@ -48,10 +48,11 @@ BOOT_GRACE_S = 600          # after the mini boots or the VM starts, give it 10 
 START_COOLDOWN_S = 600      # at least 10 minutes between two starts
 REMIND_S = 6 * 3600
 MAC_DISK_MIN_GB = 10
-# The server's own disk is the VM watchdog's alarm (one voice per problem; on 3 Dec
-# 2026 four jobs messaged Rex about the same full disk). The guard speaks only as the
-# backup alarm, at 99% or more, because a full disk can stop the watchdog from saving
-# its state or sending. The guest probe also records the reading in last-tick.json.
+# The server's own disk is the VM watchdog's alarm (one voice per problem in normal
+# operation; on 3 Dec 2026 four jobs messaged Rex about the same full disk). The guard
+# adds a second, independent voice only at 99% or more, on purpose: a full disk can stop
+# the watchdog from saving its state or sending, so the backup must not depend on it.
+# The guest probe also records the reading in last-tick.json.
 VM_DISK_LAST_RESORT_PCT = 99
 
 # How long a problem must last before it becomes an alert (seconds).
