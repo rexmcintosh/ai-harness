@@ -249,14 +249,16 @@ def test_server_disk_at_98_is_still_only_the_watchdogs_alarm():
     assert tick["problems"] == [] and tick["vm_disk_pct"] == 98
 
 
-def test_server_disk_at_99_sends_the_backup_alarm_once_per_incident():
+def test_server_disk_at_99_sends_one_problem_then_only_the_6_hour_reminder():
     fake = Fake()
     vm_disk(fake, 99)
     msgs = run(fake, minutes=0)
     assert msgs == [BACKUP_99]
-    for minute in range(2, 120, 2):          # every 2 minutes for 2 hours: no repeats
+    for minute in range(2, 7 * 60, 2):       # every 2 minutes for 7 hours
         vm_disk(fake, 100 if minute % 4 else 99)
-        assert run(fake, minutes=minute) == []
+        msgs += run(fake, minutes=minute)
+    assert msgs[0] == BACKUP_99 and len(msgs) == 2
+    assert msgs[1].startswith("STILL A PROBLEM after 6 h: The server's disk is")
     tick = json.loads((g.STATE_DIR / "last-tick.json").read_text())
     assert tick["problems"] == ["vm-disk-full"]
 

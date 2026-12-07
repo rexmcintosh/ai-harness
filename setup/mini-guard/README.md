@@ -78,6 +78,6 @@ set `"mode": "start"` in the config after the drills pass.
 healthy, stopped then started then fixed, watch-only, start limit and its reset, failed
 start, cooldown, booting mini, pause, expired and too-long pause, maintenance lock, hung
 guest, service down with reminder and fix, blip, Tailscale-only problem, battery and
-Mac disk, the server disk backup alarm (98% silent, 99% once per incident, no FIXED
+Mac disk, the server disk backup alarm (98% silent, 99% one PROBLEM then only the 6-hour reminder, not hidden by grace, no FIXED
 without a reading, FIXED with the current reading), FIXED wording for both disks
 (current reading and worst one, missing reading, old state), broken Lima status, Telegram down (outbox), and the token kept off command lines.
