@@ -232,6 +232,69 @@ def test_the_servers_disk_is_left_to_the_vm_watchdog():
     assert tick["problems"] == [] and tick["vm_disk_pct"] == 97
 
 
+def vm_disk(fake, pct):
+    fake.probe = (0, GOOD_PROBE.replace("disk 72%", f"disk {pct}%"))
+
+
+BACKUP_99 = ("PROBLEM: The server's disk is 99% full. This is the Mac mini's backup alarm: "
+             "a disk this full can stop the server's own watchdog from sending its alert.")
+
+
+def test_server_disk_at_98_is_still_only_the_watchdogs_alarm():
+    fake = Fake()
+    vm_disk(fake, 98)
+    assert run(fake, minutes=0) == []
+    assert run(fake, minutes=2) == []
+    tick = json.loads((g.STATE_DIR / "last-tick.json").read_text())
+    assert tick["problems"] == [] and tick["vm_disk_pct"] == 98
+
+
+def test_server_disk_at_99_sends_the_backup_alarm_once_per_incident():
+    fake = Fake()
+    vm_disk(fake, 99)
+    msgs = run(fake, minutes=0)
+    assert msgs == [BACKUP_99]
+    for minute in range(2, 120, 2):          # every 2 minutes for 2 hours: no repeats
+        vm_disk(fake, 100 if minute % 4 else 99)
+        assert run(fake, minutes=minute) == []
+    tick = json.loads((g.STATE_DIR / "last-tick.json").read_text())
+    assert tick["problems"] == ["vm-disk-full"]
+
+
+def test_server_disk_backup_alarm_needs_a_reading_before_fixed():
+    """No reading is not a good reading: a hung guest or a missing disk line keeps the
+    incident open with no message; a good reading later sends FIXED with that reading."""
+    fake = Fake()
+    vm_disk(fake, 100)
+    assert run(fake, minutes=0) == [BACKUP_99.replace("99%", "100%")]
+    fake.probe = (255, "")                   # the guest stops answering (under the 10-min hang delay)
+    assert run(fake, minutes=2) == []
+    assert run(fake, minutes=4) == []
+    tick = json.loads((g.STATE_DIR / "last-tick.json").read_text())
+    assert tick["not_checked"] == ["vm-disk-full"] and tick["vm_disk_pct"] is None
+    fake.probe = (0, GOOD_PROBE.replace("disk 72%\n", ""))   # guest answers, no disk number
+    assert run(fake, minutes=6) == []
+    tick = json.loads((g.STATE_DIR / "last-tick.json").read_text())
+    assert tick["not_checked"] == ["vm-disk-full"]
+    vm_disk(fake, 99)                        # a reading comes back, still bad: no new PROBLEM
+    assert run(fake, minutes=8) == []
+    vm_disk(fake, 90)
+    assert run(fake, minutes=10) == [
+        "FIXED after 10 min: the server's disk is under the 99% backup level again, "
+        "now 90% full (it reached 100%)."]
+    assert run(fake, minutes=12) == []
+
+
+def test_server_disk_backup_alarm_stays_open_while_the_vm_is_stopped():
+    fake = Fake()
+    vm_disk(fake, 99)
+    assert run(fake, mode="observe", minutes=0) == [BACKUP_99]
+    fake.status = "Stopped"
+    msgs = run(fake, mode="observe", minutes=2)
+    assert not any("FIXED" in m for m in msgs)
+    assert "vm-disk-full" in json.loads((g.STATE_DIR / "state.json").read_text())["incidents"]
+
+
 def test_an_open_server_disk_incident_from_old_state_is_dropped_quietly():
     g.save_json(g.STATE_DIR / "state.json", {"incidents": {
         "vm-disk": {"since": T0 - 600, "alerted": True, "reminded": T0 - 600,
@@ -489,6 +552,11 @@ def test_fixed_text_survives_damaged_keys_and_readings():
     assert g.worse("mac-disk", float("nan"), 6.0) == 6.0
     assert g.worse("mac-disk", -3, 6.0) == 6.0
     assert g.worse("battery", 1, 2) is None
+    assert g.worse("vm-disk-full", 99, "100") == 99
+    assert g.fixed_text("vm-disk-full", {"worst": "bad"}, {"guest": {"disk_pct": 91}}) == \
+        "the server's disk is under the 99% backup level again, now 91% full."
+    assert g.fixed_text("vm-disk-full", {"worst": 100}, {"guest": None}) == \
+        "the server's disk backup alarm cleared, but I have no current reading (it reached 100%)."
     assert g.fixed_text("mac-disk", {"worst": 6.2}, {"mac_free_gb": None}) == \
         "the Mac mini's disk alarm cleared, but I have no current reading (it fell to 6 GB)."
     assert g.fixed_text("mac-disk", {"worst": 6.2}, {"mac_free_gb": "30"}) == \
