@@ -285,6 +285,17 @@ def test_server_disk_backup_alarm_needs_a_reading_before_fixed():
     assert run(fake, minutes=12) == []
 
 
+def test_server_disk_backup_alarm_is_not_hidden_by_startup_grace():
+    """The disk reading is not a slow-start problem: it alarms and clears during grace."""
+    fake = Fake()
+    fake.boot = T0 - 60                      # the mini just booted: slow-start problems hidden
+    vm_disk(fake, 99)
+    assert run(fake, minutes=0) == [BACKUP_99]
+    vm_disk(fake, 95)
+    assert run(fake, minutes=2) == [
+        "FIXED after 2 min: the server's disk is under the 99% backup level again, now 95% full (it reached 99%)."]
+
+
 def test_server_disk_backup_alarm_stays_open_while_the_vm_is_stopped():
     fake = Fake()
     vm_disk(fake, 99)
@@ -552,7 +563,8 @@ def test_fixed_text_survives_damaged_keys_and_readings():
     assert g.worse("mac-disk", float("nan"), 6.0) == 6.0
     assert g.worse("mac-disk", -3, 6.0) == 6.0
     assert g.worse("battery", 1, 2) is None
-    assert g.worse("vm-disk-full", 99, "100") == 99
+    assert g.worse("vm-disk-full", 99, 100) == 100
+    assert g.worse("vm-disk-full", 99, "100") == 99      # a damaged reading is ignored
     assert g.fixed_text("vm-disk-full", {"worst": "bad"}, {"guest": {"disk_pct": 91}}) == \
         "the server's disk is under the 99% backup level again, now 91% full."
     assert g.fixed_text("vm-disk-full", {"worst": 100}, {"guest": None}) == \

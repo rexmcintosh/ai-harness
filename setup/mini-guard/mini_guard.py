@@ -301,6 +301,7 @@ def problems(obs: dict, in_grace: bool) -> dict:
             if obs["tailnet"] is False:
                 found["tailnet"] = ("The server is fine, but the Mac mini cannot reach it over "
                                     "Tailscale, so your devices may not reach it either.")
+        # Not a slow-start problem, so not hidden by grace (judged() matches this).
         disk = number(obs["guest"].get("disk_pct"))
         if disk is not None and disk >= VM_DISK_LAST_RESORT_PCT:
             found["vm-disk-full"] = (
