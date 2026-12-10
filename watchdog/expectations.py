@@ -254,12 +254,20 @@ def iso_epoch(ts) -> float | None:
     return dt.timestamp()
 
 
+_DATE_ONLY = re.compile(r"\d{4}-?\d{2}-?\d{2}")   # YYYY-MM-DD or YYYYMMDD
+
+
 def naive_local_epoch(ts, tz) -> float | None:
-    """events.day_time is a naive local timestamp ('2026-03-28T15:00:00')."""
+    """events.day_time is a naive local timestamp ('2026-03-28T15:00:00').
+    A date with no time ('2026-12-10', seen on a duplicate event row at Tomar,
+    10 Dec 2026) is no slot: read as 00:00 it paged "no results" hours before racing."""
     if not ts:
         return None
+    text = str(ts).strip()
+    if _DATE_ONLY.fullmatch(text):          # a day, not a time
+        return None
     try:
-        dt = datetime.fromisoformat(str(ts))
+        dt = datetime.fromisoformat(text)
     except ValueError:
         return None
     if dt.tzinfo is None:

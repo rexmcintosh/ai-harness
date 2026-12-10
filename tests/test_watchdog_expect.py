@@ -327,6 +327,32 @@ def test_a_stated_start_moves_the_deadline():
     assert e.status == "missed" and "no result files 180 min after the stated start time" in e.evidence
 
 
+def test_a_date_only_slot_is_not_a_midnight_start():
+    # Tomar (sr-11047), 10 Dec 2026: a second event-5 row had day_time '2026-12-10'
+    # (no time). It read as a 00:00 start and paged "no results" at 08:05, before
+    # racing began at 09:30. A slot with no time says nothing about the start.
+    # (The fixture replays that shape on this file's synthetic day, 10 Oct.)
+    events = {"11113": [ev(1, 22, 0, day_time=f"{DAY}T09:30:00"),
+                        ev(5, 8, 0, day_time=DAY),
+                        ev(5, 10, 0, day_time=f"{DAY}T10:14:00")]}
+    row = reg(coverage_at=iso(at("08:04")))
+    exps, _ = evaluate(snap(at("08:05"), [row], events=events), CFG, {})
+    assert by_id(exps)["first:11113:2026-10-10"].status == "pending"
+    # the real 09:30 start still sets the deadline (180 min with the host seen)
+    exps, _ = evaluate(snap(at("12:31"), [reg(coverage_at=iso(at("12:31")))], events=events), CFG, {})
+    e = by_id(exps)["first:11113:2026-10-10"]
+    assert e.status == "missed" and "start-list schedule (09:30)" in e.expected
+
+
+def test_an_explicit_midnight_slot_is_still_a_start():
+    from watchdog.expectations import naive_local_epoch
+    assert naive_local_epoch(f"{DAY}T00:00:00", LIS) == at("00:00")
+    assert naive_local_epoch(f"{DAY} 09:30:00", LIS) == at("09:30")
+    assert naive_local_epoch("20261010T000000", LIS) == at("00:00")
+    assert naive_local_epoch(DAY, LIS) is None
+    assert naive_local_epoch("20261010", LIS) is None
+
+
 def test_first_results_met_by_todays_results_and_day_two_counts_only_new_files():
     row = reg(coverage_at=iso(at("17:30")))
     exps, _ = evaluate(snap(at("17:30"), [row], today={"11113": 3}), CFG, {})
