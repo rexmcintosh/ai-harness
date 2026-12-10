@@ -254,7 +254,7 @@ def iso_epoch(ts) -> float | None:
     return dt.timestamp()
 
 
-_DATE_ONLY = re.compile(r"\d{4}-?\d{2}-?\d{2}")   # YYYY-MM-DD or YYYYMMDD
+_DATE_ONLY = re.compile(r"\d{4}-\d{2}-\d{2}|\d{8}")   # YYYY-MM-DD or YYYYMMDD
 
 
 def naive_local_epoch(ts, tz) -> float | None:
