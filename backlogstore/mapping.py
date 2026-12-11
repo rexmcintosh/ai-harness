@@ -212,6 +212,14 @@ def split(item: dict) -> tuple[dict, dict, dict]:
     return cols, body, extra
 
 
+def needs_body(fields: list[str] | None) -> bool:
+    """Does reading these fields need the page body? (None means every field.)"""
+    if not fields:
+        return True
+    column_keys = set(COLUMN_BY_KEY) | {"id", "title"}
+    return any(f not in column_keys for f in fields)
+
+
 def properties(item: dict, *, all_columns: bool = True) -> dict:
     """Full property payload for a new page (every column, empty ones cleared)."""
     cols, _, _ = split(item)
@@ -285,7 +293,7 @@ def read_body(blocks: list[dict]) -> dict:
         if t == "heading_3":
             current = BODY_TITLES.get(plain(b["heading_3"].get("rich_text", [])))
             if current:
-                out.setdefault(current, "")
+                out[current] = ""        # a later copy of a section replaces an earlier one
             continue
         if t == "code" and current:
             out[current] += plain(b["code"].get("rich_text", []))

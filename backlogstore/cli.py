@@ -166,10 +166,13 @@ def cmd_set(args, store) -> int:
 def cmd_export(args, store) -> int:
     if args.yaml_dir:
         return _export_yaml(args, store)
-    want_body = bool(args.fields) and bool({"prompt", "council", "follow_ups", "progress"} & set(args.fields.split(",")))
-    active, finished = store.load(with_body=want_body or not args.fields, repo=args.repo,
-                                  finished_body=want_body)
     fields = [f for f in args.fields.split(",") if f] if args.fields else None
+    want_body = m.needs_body(fields)
+    active, finished = store.load(with_body=want_body, repo=args.repo, finished_body=want_body)
+    if fields and "note" in fields and not want_body:
+        # A note longer than its column lives in full in the body; fetch just those pages.
+        active = [_full_if_note_moved(store, i) for i in active]
+        finished = [_full_if_note_moved(store, i) for i in finished]
 
     def pick(it):
         it = m.public(it)
@@ -177,6 +180,13 @@ def cmd_export(args, store) -> int:
     print(json.dumps({"store": store.kind, "active": [pick(i) for i in active],
                       "archive": [pick(i) for i in finished]}, default=_json_default, ensure_ascii=False))
     return 0
+
+
+def _full_if_note_moved(store, item: dict) -> dict:
+    note = item.get("note")
+    if isinstance(note, str) and note.endswith(m.NOTE_MOVED):
+        return store.get(item["id"]) or item
+    return item
 
 
 def _export_yaml(args, store) -> int:

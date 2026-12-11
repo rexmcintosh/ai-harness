@@ -37,9 +37,9 @@ def hold(config, item_id, expected_revision, reason, decision_id):
 
     # Through the shared store (YAML files, or Notion since the 2026-12 move): it re-reads
     # the item under its own lock and writes only what changed.
+    # A finished item fails the status check below; a missing one is a KeyError. Any other
+    # store error (for example two pages with one Item ID) surfaces as it is, to be repaired.
     with backlog.RunLock(cfg):
-        if backlog.find_item(backlog.load_archive(cfg), item_id):
-            raise StaleDecision('The queue changed. Refresh before deciding.')
         try:
             backlog.mutate_backlog(cfg, item_id, decide)
         except KeyError:

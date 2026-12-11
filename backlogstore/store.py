@@ -9,7 +9,9 @@ BACKLOG_STORE is read from the process environment first, then from ~/.env, so c
 """
 from __future__ import annotations
 
+import contextlib
 import copy
+import fcntl
 import json
 import os
 from datetime import date, datetime, timezone
@@ -22,6 +24,8 @@ HOME = os.path.expanduser("~")
 DEFAULT_ENV_FILE = os.path.join(HOME, ".env")
 DEFAULT_YAML = os.path.join(HOME, "projects", "backlog", "backlog.yaml")
 CONFIG_PATH = os.path.join(HOME, ".config", "backlog", "config.json")
+LOCK_PATH = os.environ.get("BACKLOG_STORE_LOCK") or os.path.join(HOME, ".local", "state", "backlog", "store.lock")
+LOCK_WAIT_S = 120
 
 
 class StoreError(RuntimeError):
@@ -44,6 +48,31 @@ def guard_write() -> None:
     """An unattended backlog-run worker session must never change the shared list."""
     if os.environ.get("BACKLOG_RUN") == "1":
         raise WriteRefused("backlog writes are refused inside a backlog-run worker session (BACKLOG_RUN=1)")
+
+
+@contextlib.contextmanager
+def writer_lock(path: str | None = None, wait_s: int = LOCK_WAIT_S):
+    """One writer at a time on this machine. Every automated writer (the `backlog` command,
+    backlog-run, the cockpit) runs on bebop-vm, so this host lock serializes check-then-create
+    and read-modify-write. Edits by hand in Notion are not covered; they are rare and the
+    window is about a second."""
+    import time
+    path = path or os.environ.get("BACKLOG_STORE_LOCK") or LOCK_PATH
+    Path(path).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(path, "a") as fh:
+        deadline = time.monotonic() + wait_s
+        while True:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise StoreError(f"another backlog writer holds {path}; try again shortly") from None
+                time.sleep(0.5)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
 
 
 def today() -> date:
@@ -113,34 +142,38 @@ class NotionStore:
         item = m.public(item)
         if not item.get("id") or not item.get("title"):
             raise StoreError("an item needs an id and a title")
-        if self.find_pages(item["id"]):
-            if if_absent:
-                return "exists"
-            raise StoreError(f"Item ID {item['id']} already exists")
-        page = self.n.call("POST", "/pages", {"parent": {"database_id": self.db},
-                                              "properties": m.properties(item)})
         blocks = m.body_blocks(item)
-        if blocks:
-            self.n.append(page["id"], blocks)
+        if len(blocks) > 100:
+            raise StoreError(f"{item['id']}: body needs {len(blocks)} blocks; at most 100 fit in one create")
+        with writer_lock():
+            if self.find_pages(item["id"]):
+                if if_absent:
+                    return "exists"
+                raise StoreError(f"Item ID {item['id']} already exists")
+            # One request: the page and its body (prompt included) exist together or not at all.
+            self.n.call("POST", "/pages", {"parent": {"database_id": self.db},
+                                           "properties": m.properties(item), "children": blocks})
         return "created"
 
     def mutate(self, item_id: str, fn, *, archive_as: str | None = None) -> dict:
         """Re-read -> fn(item) -> write only what changed. fn may raise to abort."""
         guard_write()
-        pages = self.find_pages(item_id)
-        if len(pages) != 1:
-            raise KeyError(f"item {item_id} not found in Notion" if not pages
-                           else f"{len(pages)} Notion pages share Item ID {item_id}")
-        page = pages[0]
-        blocks = self.n.children(page["id"])
-        before = m.item_from_page(page, blocks)
-        item = copy.deepcopy(before)
-        fn(item)
-        if archive_as:
-            item["status"] = archive_as
-            item.setdefault("finished", today())
-        self._write(page["id"], before, item, blocks)
-        return m.public(item)
+        with writer_lock():
+            pages = self.find_pages(item_id)
+            if not pages:
+                raise KeyError(f"item {item_id} not found in Notion")
+            if len(pages) > 1:
+                raise StoreError(f"{len(pages)} Notion pages share Item ID {item_id}; fix the duplicate first")
+            page = pages[0]
+            blocks = self.n.children(page["id"])
+            before = m.item_from_page(page, blocks)
+            item = copy.deepcopy(before)
+            fn(item)
+            if archive_as:
+                item["status"] = archive_as
+                item.setdefault("finished", today())
+            self._write(page["id"], before, item, blocks)
+            return m.public(item)
 
     def _write(self, page_id: str, before: dict, after: dict, blocks: list[dict]) -> None:
         if m.public(after).get("id") != m.public(before).get("id"):
@@ -151,11 +184,14 @@ class NotionStore:
         _, b_body, _ = m.split(m.public(before))
         _, a_body, _ = m.split(m.public(after))
         if m.canon(b_body) != m.canon(a_body):
-            for block_id in m.owned_block_ids(blocks):
-                self.n.call("DELETE", f"/blocks/{block_id}")
+            # New sections first, old ones after: a failure in between leaves both, and readers
+            # take the LAST copy of each section, so the page never reads as half-written.
+            # The next write removes every older copy.
             new = m.body_blocks(m.public(after))
             if new:
                 self.n.append(page_id, new)
+            for block_id in m.owned_block_ids(blocks):
+                self.n.call("DELETE", f"/blocks/{block_id}")
 
 
 # ----------------------------------------------------------------------------- YAML

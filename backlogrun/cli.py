@@ -2029,7 +2029,10 @@ def cmd_list(args, cfg: Config) -> int:
 
 def cmd_show(args, cfg: Config) -> int:
     iid = resolve_ref(cfg, args.item)
-    it = find_item(load_active(cfg), iid) or find_item(load_archive(cfg), iid)
+    if cfg.uses_notion:
+        it = notion_store(cfg).get(iid)          # one item, body included, active or finished
+    else:
+        it = find_item(load_active(cfg), iid) or find_item(load_archive(cfg), iid)
     if not it:
         print(f"backlog-run: no item {iid}", file=sys.stderr)
         return 1

@@ -26,6 +26,13 @@ class FakeNotion:
         self.pages: dict[str, dict] = {}
         self.blocks: dict[str, list[dict]] = {}
         self.calls: list[tuple[str, str]] = []
+        self.fail: dict[str, int] = {}          # method -> fail the Nth such call (1-based)
+        self.seen: dict[str, int] = {}
+
+    def _maybe_fail(self, method):
+        self.seen[method] = self.seen.get(method, 0) + 1
+        if self.fail.get(method) == self.seen[method]:
+            raise RuntimeError(f"injected {method} failure")
 
     @staticmethod
     def _stored(props: dict) -> dict:
@@ -41,11 +48,13 @@ class FakeNotion:
 
     def call(self, method, path, payload=None):
         self.calls.append((method, path))
+        self._maybe_fail(method)
         if method == "POST" and path == "/pages":
             pid = str(uuid.uuid4())
             self.pages[pid] = {"id": pid, "url": f"https://notion.test/{pid}", "archived": False,
                                "properties": self._stored(payload["properties"])}
             self.blocks[pid] = []
+            self.append(pid, payload.get("children", []))
             return self.pages[pid]
         if method == "PATCH" and path.startswith("/pages/"):
             pid = path.split("/")[2]
@@ -78,6 +87,7 @@ class FakeNotion:
         return copy.deepcopy(self.blocks[block_id])
 
     def append(self, block_id, blocks):
+        self._maybe_fail("APPEND")
         for b in blocks:
             b = copy.deepcopy(b)
             b["id"] = str(uuid.uuid4())
@@ -316,3 +326,73 @@ def test_yaml_store_add_and_mutate(tmp_path):
     st.mutate("2026-12-11-sample-item", lambda it: None, archive_as="done")
     active, finished = st.load()
     assert not active and finished[0]["status"] == "done"
+
+
+def test_failed_create_leaves_nothing_and_a_retry_creates(store, fake):
+    fake.fail["POST"] = 1
+    with pytest.raises(RuntimeError):
+        store.add(full_item())
+    assert not fake.pages
+    assert store.add(full_item(), if_absent=True) == "created"
+    assert store.get("2026-12-11-sample-item")["prompt"] == full_item()["prompt"]
+
+
+def test_interrupted_body_rewrite_still_reads_the_new_text_and_heals(store, fake):
+    store.add(full_item())
+    fake.fail["DELETE"] = fake.seen.get("DELETE", 0) + 1
+    with pytest.raises(RuntimeError):
+        store.mutate("2026-12-11-sample-item", lambda it: it.update(prompt="NEW PROMPT\n"))
+    assert store.get("2026-12-11-sample-item")["prompt"] == "NEW PROMPT\n"   # last copy wins
+    store.mutate("2026-12-11-sample-item", lambda it: it.update(prompt="NEWER\n"))
+    pid = next(iter(fake.pages))
+    headings = [m.plain(b["heading_3"]["rich_text"]) for b in fake.blocks[pid] if b["type"] == "heading_3"]
+    assert headings.count("Prompt") == 1
+    assert store.get("2026-12-11-sample-item")["prompt"] == "NEWER\n"
+
+
+def test_concurrent_adds_of_one_id_make_one_page(store, fake):
+    import threading
+    orig = fake.query
+
+    def slow_query(*a, **k):
+        out = orig(*a, **k)
+        import time
+        time.sleep(0.05)
+        return out
+    fake.query = slow_query
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(store.add(full_item(), if_absent=True)))
+               for _ in range(4)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert sorted(results) == ["created", "exists", "exists", "exists"]
+    assert len(fake.pages) == 1
+
+
+def test_duplicate_ids_are_an_error_not_a_missing_item(store, fake):
+    store.add(full_item())
+    page = next(iter(fake.pages.values()))
+    clone = copy.deepcopy(page)
+    clone["id"] = "dup"
+    fake.pages["dup"] = clone
+    fake.blocks["dup"] = []
+    with pytest.raises(StoreError, match="share Item ID"):
+        store.mutate("2026-12-11-sample-item", lambda it: None)
+    with pytest.raises(KeyError):
+        store.mutate("2026-12-11-nope", lambda it: None)
+
+
+def test_finished_item_show_keeps_its_prompt(store, tmp_path, capsys):
+    store.add(full_item(status="done", merged=date(2026, 12, 12)))
+    cfg = notion_cfg(tmp_path, store)
+    args = br.build_parser().parse_args(["show", "2026-12-11-sample-item"])
+    assert br.cmd_show(args, cfg) == 0
+    assert "Target repo: ~/projects/ai-harness" in capsys.readouterr().out
+
+
+def test_export_fields_give_the_full_long_note(store, monkeypatch):
+    store.add(full_item(status="open"))
+    rc, out, _ = run_cli(["export", "--json", "--fields", "id,status,note"], store, "", monkeypatch)
+    item = json.loads(out)["active"][0]
+    assert item["note"] == full_item()["note"]
+    assert not [c for c in store.n.calls if c[0] == "CHILDREN"][1:]   # only the one long-note page
