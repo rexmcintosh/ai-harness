@@ -104,3 +104,11 @@ def member_json():
             "suggestions": list(suggestions),
         }
     return make
+
+
+@pytest.fixture(autouse=True)
+def _no_live_backlog_store(monkeypatch):
+    """No test may reach the live Notion backlog. Tests that need the Notion store build
+    one with a fake client; everything else uses YAML files."""
+    monkeypatch.setenv("BACKLOG_STORE", "yaml")
+    monkeypatch.delenv("BACKLOG_NOTION_DB", raising=False)

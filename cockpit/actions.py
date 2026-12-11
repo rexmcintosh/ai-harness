@@ -19,21 +19,29 @@ def revision(item):
 def hold(config, item_id, expected_revision, reason, decision_id):
     cfg = backlog.Config(backlog_path=config['BACKLOG_PATH'], state_dir=config['STATE_ROOT'],
                          projects=config['PROJECTS_ROOT'])
-    with backlog.RunLock(cfg), backlog.BacklogLock(cfg.backlog_path, wait_s=0):
-        doc = backlog.load_yaml(cfg.backlog_path)
-        archive = backlog.load_yaml(cfg.archive_path)
-        matches = [i for i in doc.get('items', []) if i.get('id') == item_id]
-        if len(matches) != 1 or any(i.get('id') == item_id for i in archive.get('items', [])):
-            raise StaleDecision('The queue changed. Refresh before deciding.')
-        item = matches[0]
+    outcome = {}
+
+    def decide(item):
         prior = item.get('cockpit_decision') or {}
         if prior.get('id') == decision_id and item.get('status') == 'held' and item.get('note') == reason:
-            return {'status': 'held', 'replayed': True}
-        if revision(item) != expected_revision or item.get('status') not in ('open', 'in_review'):
+            outcome.update(status='held', replayed=True)
+            return
+        public = {k: v for k, v in item.items() if not str(k).startswith('_')}   # store bookkeeping
+        if revision(public) != expected_revision or item.get('status') not in ('open', 'in_review'):
             raise StaleDecision('The work changed. Refresh and review its current state.')
         item.update(status='held', note=reason, cockpit_decision={
             'id': decision_id, 'action': 'hold', 'at': datetime.now(timezone.utc).isoformat(),
             'source_revision': expected_revision, 'reason': reason, 'owner': 'Rex',
         })
-        backlog.write_yaml_atomic(cfg.backlog_path, doc)
-        return {'status': 'held', 'replayed': False}
+        outcome.update(status='held', replayed=False)
+
+    # Through the shared store (YAML files, or Notion since the 2026-12 move): it re-reads
+    # the item under its own lock and writes only what changed.
+    with backlog.RunLock(cfg):
+        if backlog.find_item(backlog.load_archive(cfg), item_id):
+            raise StaleDecision('The queue changed. Refresh before deciding.')
+        try:
+            backlog.mutate_backlog(cfg, item_id, decide)
+        except KeyError:
+            raise StaleDecision('The queue changed. Refresh before deciding.') from None
+        return outcome
