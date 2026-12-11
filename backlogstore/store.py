@@ -155,10 +155,11 @@ class NotionStore:
                                            "properties": m.properties(item), "children": blocks})
         return "created"
 
-    def mutate(self, item_id: str, fn, *, archive_as: str | None = None) -> dict:
+    def mutate(self, item_id: str, fn, *, archive_as: str | None = None,
+               lock_wait: int = LOCK_WAIT_S) -> dict:
         """Re-read -> fn(item) -> write only what changed. fn may raise to abort."""
         guard_write()
-        with writer_lock():
+        with writer_lock(wait_s=lock_wait):
             pages = self.find_pages(item_id)
             if not pages:
                 raise KeyError(f"item {item_id} not found in Notion")
@@ -178,18 +179,28 @@ class NotionStore:
     def _write(self, page_id: str, before: dict, after: dict, blocks: list[dict]) -> None:
         if m.public(after).get("id") != m.public(before).get("id"):
             raise StoreError("an item's id never changes")
+        # Order matters, because Notion has no transactions:
+        # 1. append the new body sections (readers take the LAST copy of each section),
+        # 2. then change the columns (Status last of all, so an item never looks finished
+        #    or reviewed before its text is there),
+        # 3. then delete the old sections. A failure after 1 leaves the new text with the
+        #    old status (the work is simply redone); after 2, duplicate sections that the
+        #    next write removes.
         props = m.changed_properties(m.public(before), m.public(after))
-        if props:
-            self.n.call("PATCH", f"/pages/{page_id}", {"properties": props})
         _, b_body, _ = m.split(m.public(before))
         _, a_body, _ = m.split(m.public(after))
-        if m.canon(b_body) != m.canon(a_body):
-            # New sections first, old ones after: a failure in between leaves both, and readers
-            # take the LAST copy of each section, so the page never reads as half-written.
-            # The next write removes every older copy.
+        body_changed = m.canon(b_body) != m.canon(a_body)
+        if body_changed:
             new = m.body_blocks(m.public(after))
             if new:
                 self.n.append(page_id, new)
+        if props:
+            status = props.pop("Status", None)
+            if props:
+                self.n.call("PATCH", f"/pages/{page_id}", {"properties": props})
+            if status is not None:
+                self.n.call("PATCH", f"/pages/{page_id}", {"properties": {"Status": status}})
+        if body_changed:
             for block_id in m.owned_block_ids(blocks):
                 self.n.call("DELETE", f"/blocks/{block_id}")
 
@@ -241,10 +252,11 @@ class YamlStore:
             br.write_yaml_atomic(self.path, doc)
         return "created"
 
-    def mutate(self, item_id: str, fn, *, archive_as: str | None = None) -> dict:
+    def mutate(self, item_id: str, fn, *, archive_as: str | None = None,
+               lock_wait: int = LOCK_WAIT_S) -> dict:
         guard_write()
         from backlogrun import cli as br
-        return br._mutate_yaml(self.path, item_id, fn, archive_as=archive_as)
+        return br._mutate_yaml(self.path, item_id, fn, archive_as=archive_as, lock_wait=lock_wait)
 
 
 def open_store(kind: str | None = None, *, backlog_path: str = DEFAULT_YAML,

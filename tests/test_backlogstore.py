@@ -396,3 +396,40 @@ def test_export_fields_give_the_full_long_note(store, monkeypatch):
     item = json.loads(out)["active"][0]
     assert item["note"] == full_item()["note"]
     assert not [c for c in store.n.calls if c[0] == "CHILDREN"][1:]   # only the one long-note page
+
+
+def test_export_fields_find_values_kept_under_other_fields(store, monkeypatch):
+    # `merged` with a comment cannot be a date column, so it lives in the body.
+    store.add(full_item(id="2026-12-11-plain", status="done", note="short", merged=date(2026, 12, 1)))
+    store.add(full_item(id="2026-12-11-spilled", status="done", note="short"))
+    store.n.calls.clear()
+    rc, out, _ = run_cli(["export", "--json", "--fields", "id,merged"], store, "", monkeypatch)
+    arch = {i["id"]: i for i in json.loads(out)["archive"]}
+    assert arch["2026-12-11-spilled"]["merged"] == full_item()["merged"]
+    assert arch["2026-12-11-plain"]["merged"] == "2026-12-01"
+    assert len([c for c in store.n.calls if c[0] == "CHILDREN"]) == 1    # only the spilled page
+
+
+def test_status_changes_last_and_body_first(store, fake):
+    store.add(full_item(status="open"))
+    fake.calls.clear()
+    store.mutate("2026-12-11-sample-item", lambda it: it.update(status="in_review", council="New verdict"))
+    kinds = [c[0] for c in fake.calls if c[0] in ("PATCH", "DELETE")]
+    # body append is not in calls (fake.append); the status PATCH is the last PATCH, before deletes
+    patches = [c for c in fake.calls if c[0] == "PATCH"]
+    assert kinds.index("DELETE") > len(patches) - 1
+    page = next(iter(fake.pages.values()))
+    assert page["properties"]["Status"]["select"]["name"] == "In review"
+
+
+def test_add_rejects_unsafe_repo(store, monkeypatch):
+    item = {"id": "2026-12-11-bad-repo", "title": "t", "repo": "../etc", "prompt": "p"}
+    rc, _, err = run_cli(["add"], store, json.dumps(item), monkeypatch)
+    assert rc == 2 and "folder name" in err
+
+
+def test_runner_items_carry_no_store_bookkeeping(store, tmp_path):
+    store.add(full_item(status="open"))
+    cfg = notion_cfg(tmp_path, store)
+    item = br.load_active(cfg)["items"][0]
+    assert not [k for k in item if k.startswith("_")]

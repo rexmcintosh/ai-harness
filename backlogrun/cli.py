@@ -371,10 +371,12 @@ def notion_store(cfg: Config):
     return st
 
 
-def load_active(cfg: Config) -> dict:
-    """Active items ({"items": [...]}, prompts included) from whichever store is live."""
+def load_active(cfg: Config, *, with_body: bool = True) -> dict:
+    """Active items ({"items": [...]}) from whichever store is live. with_body=False skips
+    the per-page prompt reads in Notion (YAML always has everything)."""
     if cfg.uses_notion:
-        return {"items": notion_store(cfg).load(with_body=True)[0]}
+        from backlogstore.mapping import public
+        return {"items": [public(i) for i in notion_store(cfg).load(with_body=with_body)[0]]}
     return load_yaml(cfg.backlog_path)
 
 
@@ -382,22 +384,27 @@ def load_archive(cfg: Config) -> dict:
     """Finished items (done/dropped). In Notion they stay in the database; the frozen
     archive.yaml beside the old file is history and is not read."""
     if cfg.uses_notion:
-        return {"items": notion_store(cfg).load(with_body=False)[1]}
+        from backlogstore.mapping import public
+        return {"items": [public(i) for i in notion_store(cfg).load(with_body=False)[1]]}
     return load_yaml(cfg.archive_path)
 
 
-def mutate_backlog(cfg: Config, item_id: str, fn, *, archive_as: str | None = None) -> dict:
+def mutate_backlog(cfg: Config, item_id: str, fn, *, archive_as: str | None = None,
+                   lock_wait: int | None = None) -> dict:
     """Re-read -> apply fn(item) -> (optionally finish it) -> write. Returns the updated item.
     The re-read is the point: never write from a stale copy. fn may raise to abort."""
     if cfg.uses_notion:
-        return notion_store(cfg).mutate(item_id, fn, archive_as=archive_as)
-    return _mutate_yaml(cfg.backlog_path, item_id, fn, archive_as=archive_as)
+        kw = {} if lock_wait is None else {"lock_wait": lock_wait}
+        return notion_store(cfg).mutate(item_id, fn, archive_as=archive_as, **kw)
+    return _mutate_yaml(cfg.backlog_path, item_id, fn, archive_as=archive_as, lock_wait=lock_wait)
 
 
-def _mutate_yaml(backlog_path: str, item_id: str, fn, *, archive_as: str | None = None) -> dict:
+def _mutate_yaml(backlog_path: str, item_id: str, fn, *, archive_as: str | None = None,
+                 lock_wait: int | None = None) -> dict:
     """Lock -> re-read -> apply fn(item) -> (optionally move to archive) -> atomic write."""
     archive_path = os.path.join(os.path.dirname(backlog_path), "archive.yaml")
-    with BacklogLock(backlog_path):
+    lock = BacklogLock(backlog_path) if lock_wait is None else BacklogLock(backlog_path, wait_s=lock_wait)
+    with lock:
         doc = load_yaml(backlog_path)
         arch = load_yaml(archive_path)
         for dupe in _reconcile(doc, arch):
@@ -1938,7 +1945,7 @@ def _diff_stat(cfg: Config, item: dict) -> str:
 
 def write_report(cfg: Config) -> str:
     ensure_state(cfg)
-    items = load_active(cfg)["items"]
+    items = load_active(cfg, with_body=False)["items"]
     review = [it for it in items if it.get("status") == "in_review"]
     held = [it for it in items if it.get("status") == "held"]
     opens = [it for it in items if it.get("status") == "open"]
@@ -2018,7 +2025,7 @@ def cmd_report(args, cfg: Config) -> int:
 
 
 def cmd_list(args, cfg: Config) -> int:
-    items = load_active(cfg)["items"]
+    items = load_active(cfg, with_body=False)["items"]
     for st in ACTIVE_STATES:
         for it in items:
             if it.get("status") == st:
@@ -2030,7 +2037,9 @@ def cmd_list(args, cfg: Config) -> int:
 def cmd_show(args, cfg: Config) -> int:
     iid = resolve_ref(cfg, args.item)
     if cfg.uses_notion:
+        from backlogstore.mapping import public
         it = notion_store(cfg).get(iid)          # one item, body included, active or finished
+        it = public(it) if it else None
     else:
         it = find_item(load_active(cfg), iid) or find_item(load_archive(cfg), iid)
     if not it:

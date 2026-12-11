@@ -31,6 +31,7 @@ from .store import (CONFIG_PATH, DEFAULT_ENV_FILE, DEFAULT_YAML, NotionStore, St
                     YamlStore, guard_write, load_config, open_store, store_setting, today)
 
 ID_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
+REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$")      # one folder name under ~/projects
 
 AREA_BY_REPO = {
     "ai-harness": "Harness", "vps-tools": "Harness", "backlog": "Harness",
@@ -74,8 +75,8 @@ def _validate_new(item: dict) -> dict:
     if kind not in m.KINDS:
         raise ValueError(f"{iid}: kind must be Task or Project")
     if kind == "Task":
-        if not isinstance(item.get("repo"), str) or not item["repo"].strip():
-            raise ValueError(f"{iid}: repo is required (a repo under ~/projects, or 'none')")
+        if not isinstance(item.get("repo"), str) or not REPO_RE.match(item["repo"]) or ".." in item["repo"]:
+            raise ValueError(f"{iid}: repo must be one folder name under ~/projects, or 'none'")
         if not isinstance(item.get("prompt"), str) or not item["prompt"].strip():
             raise ValueError(f"{iid}: prompt is required (cold-runnable)")
     item.setdefault("status", "open")
@@ -150,6 +151,9 @@ def cmd_set(args, store) -> int:
     def fn(item):
         if args.if_status and item.get("status") != args.if_status:
             raise StoreError(f"{args.id} is {item.get('status')}, not {args.if_status}; nothing changed")
+        if "repo" in patch and (not isinstance(patch["repo"], str) or not REPO_RE.match(patch["repo"])
+                                or ".." in patch["repo"]):
+            raise ValueError("repo must be one folder name under ~/projects, or 'none'")
         for k, v in patch.items():
             if v is None:
                 item.pop(k, None)
@@ -167,12 +171,11 @@ def cmd_export(args, store) -> int:
     if args.yaml_dir:
         return _export_yaml(args, store)
     fields = [f for f in args.fields.split(",") if f] if args.fields else None
-    want_body = m.needs_body(fields)
-    active, finished = store.load(with_body=want_body, repo=args.repo, finished_body=want_body)
-    if fields and "note" in fields and not want_body:
-        # A note longer than its column lives in full in the body; fetch just those pages.
-        active = [_full_if_note_moved(store, i) for i in active]
-        finished = [_full_if_note_moved(store, i) for i in finished]
+    # Read columns first; fetch a page's body only when a requested field lives there
+    # (prompt, review, a long note, or a key kept under "Other fields").
+    active, finished = store.load(with_body=False, repo=args.repo)
+    active = [_with_body_if_needed(store, i, fields) for i in active]
+    finished = [_with_body_if_needed(store, i, fields) for i in finished]
 
     def pick(it):
         it = m.public(it)
@@ -182,9 +185,8 @@ def cmd_export(args, store) -> int:
     return 0
 
 
-def _full_if_note_moved(store, item: dict) -> dict:
-    note = item.get("note")
-    if isinstance(note, str) and note.endswith(m.NOTE_MOVED):
+def _with_body_if_needed(store, item: dict, fields) -> dict:
+    if store.kind == "notion" and m.body_needed_for(item, fields):
         return store.get(item["id"]) or item
     return item
 
@@ -281,6 +283,7 @@ def schema(database_id: str | None = None) -> dict:
             props[name] = {"number": {"format": "number"}}
         elif kind == "number":
             props[name] = {"number": {"format": "dollar"}}
+    props[m.SPILLED] = {"rich_text": {}}
     if database_id:
         props[m.PART_OF] = {"relation": {"database_id": database_id, "single_property": {}}}
     return props

@@ -6,7 +6,7 @@
 
 ## Purpose and authority
 
-**Default mode:** change-producing queue handoff. Every 15 minutes, copy each new in-app feedback report into the shared backlog, commit and push that durable queue update, update source-report status, and best-effort notify Telegram. Canonical work intake becomes the item in the shared backlog (the Notion database "Work" since the 2026-12 move, written through `/home/dev/.local/bin/backlog add --if-absent`; no git step); the originating report remains in Attain Prep’s `feedback_reports` table.
+**Default mode:** change-producing queue handoff. Every 15 minutes, copy each new in-app feedback report into the shared backlog, update source-report status, and best-effort notify Telegram. Canonical work intake becomes the item in the shared backlog (the Notion database "Work" since the 2026-12 move, written through `/home/dev/.local/bin/backlog add --if-absent`; no git step); the originating report remains in Attain Prep’s `feedback_reports` table.
 
 It may create only rendered feedback backlog items, commit the backlog repository, update report status, and send its notification. It must not work, merge, deploy, or delete the generated backlog item.
 

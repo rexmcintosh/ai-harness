@@ -61,6 +61,8 @@ COLUMNS = [
     ("resume", "Resume", "text"),
 ]
 PART_OF = "Part of"          # self relation, Notion-only; never in the item dict
+SPILLED = "Other fields"     # text column: names of the keys kept in the body's "Other fields"
+BODY_KEYS = ("prompt", "council", "follow_ups", "progress")
 COLUMN_BY_KEY = {k: (p, kind) for k, p, kind in COLUMNS}
 
 # Body sections: item key -> heading. `note` lands here only when longer than TEXT_LIMIT.
@@ -212,12 +214,6 @@ def split(item: dict) -> tuple[dict, dict, dict]:
     return cols, body, extra
 
 
-def needs_body(fields: list[str] | None) -> bool:
-    """Does reading these fields need the page body? (None means every field.)"""
-    if not fields:
-        return True
-    column_keys = set(COLUMN_BY_KEY) | {"id", "title"}
-    return any(f not in column_keys for f in fields)
 
 
 def properties(item: dict, *, all_columns: bool = True) -> dict:
@@ -231,7 +227,14 @@ def properties(item: dict, *, all_columns: bool = True) -> dict:
             props[name] = _prop_value(key, cols[key])
         elif all_columns:
             props[name] = _prop_value(key, None)
+    props[SPILLED] = {"rich_text": rich(spilled_names(item))}
     return props
+
+
+def spilled_names(item: dict) -> str:
+    """Comma list of the keys that live only in the body's "Other fields" section."""
+    _, _, extra = split(item)
+    return ", ".join(sorted(str(k) for k in extra))[:TEXT_LIMIT]
 
 
 def changed_properties(before: dict, after: dict) -> dict:
@@ -243,6 +246,8 @@ def changed_properties(before: dict, after: dict) -> dict:
     out = {}
     if (before.get("title") or "") != (after.get("title") or ""):
         out[TITLE] = {"title": rich(after.get("title") or "")}
+    if spilled_names(before) != spilled_names(after):
+        out[SPILLED] = {"rich_text": rich(spilled_names(after))}
     for key, (name, _) in COLUMN_BY_KEY.items():
         bv, av = b_cols.get(key), a_cols.get(key)
         if canon(bv) != canon(av):
@@ -346,7 +351,20 @@ def item_from_page(page: dict, body_blocks_: list[dict] | None = None) -> dict:
         item[key] = value
     item["_page_id"] = page.get("id")
     item["_url"] = page.get("url")
+    spilled = plain((props.get(SPILLED) or {}).get("rich_text", []))
+    item["_spilled"] = [s.strip() for s in spilled.split(",") if s.strip()]
     return item
+
+
+def body_needed_for(item: dict, fields: list[str] | None) -> bool:
+    """Does this item (read without its body) need its body to give these fields fully?"""
+    if not fields:
+        return True
+    note = item.get("note")
+    if "note" in fields and isinstance(note, str) and note.endswith(NOTE_MOVED):
+        return True
+    wanted = set(fields)
+    return bool(wanted & set(BODY_KEYS)) or bool(wanted & set(item.get("_spilled") or []))
 
 
 def public(item: dict) -> dict:

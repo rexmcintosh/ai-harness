@@ -41,7 +41,7 @@ def hold(config, item_id, expected_revision, reason, decision_id):
     # store error (for example two pages with one Item ID) surfaces as it is, to be repaired.
     with backlog.RunLock(cfg):
         try:
-            backlog.mutate_backlog(cfg, item_id, decide)
+            backlog.mutate_backlog(cfg, item_id, decide, lock_wait=0)   # fail fast, as before
         except KeyError:
             raise StaleDecision('The queue changed. Refresh before deciding.') from None
         return outcome
