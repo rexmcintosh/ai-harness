@@ -117,8 +117,13 @@ class NotionStore:
         active items when with_body, and for finished items only when finished_body."""
         filter_ = {"property": "Repository", "select": {"equals": repo}} if repo else None
         active, finished = [], []
-        for page in self._pages(filter_):
-            head = m.item_from_page(page)
+        # Deterministic order (Notion's own timestamps are rounded to the minute): Created day,
+        # then page creation, then Item ID. Item IDs start with their date, so this matches
+        # the old append order of the YAML file closely.
+        heads = [(page, m.item_from_page(page)) for page in self._pages(filter_)]
+        heads.sort(key=lambda ph: (str(ph[1].get("created") or ""), ph[0].get("created_time") or "",
+                                   str(ph[1].get("id") or "")))
+        for page, head in heads:
             if head.get("kind") == "Project" and not include_projects:
                 continue
             if head.get("status") in m.FINISHED:
@@ -156,8 +161,10 @@ class NotionStore:
         return "created"
 
     def mutate(self, item_id: str, fn, *, archive_as: str | None = None,
-               lock_wait: int = LOCK_WAIT_S) -> dict:
-        """Re-read -> fn(item) -> write only what changed. fn may raise to abort."""
+               lock_wait: int = LOCK_WAIT_S, finished_ok: bool = False) -> dict:
+        """Re-read -> fn(item) -> write only what changed. fn may raise to abort.
+        A finished (Done/Dropped) item is not found unless finished_ok, the same as an item
+        in archive.yaml was never found by the YAML store."""
         guard_write()
         with writer_lock(wait_s=lock_wait):
             pages = self.find_pages(item_id)
@@ -168,6 +175,8 @@ class NotionStore:
             page = pages[0]
             blocks = self.n.children(page["id"])
             before = m.item_from_page(page, blocks)
+            if before.get("status") in m.FINISHED and not finished_ok:
+                raise KeyError(f"item {item_id} is {before.get('status')} (finished)")
             item = copy.deepcopy(before)
             fn(item)
             if archive_as:
@@ -223,6 +232,9 @@ class YamlStore:
         from backlogrun import cli as br
         active = br.load_yaml(self.path)["items"]
         finished = br.load_yaml(self.archive_path)["items"]
+        if not include_projects:
+            active = [i for i in active if i.get("kind", "Task") != "Project"]
+            finished = [i for i in finished if i.get("kind", "Task") != "Project"]
         if repo:
             active = [i for i in active if i.get("repo") == repo]
             finished = [i for i in finished if i.get("repo") == repo]
@@ -253,8 +265,10 @@ class YamlStore:
         return "created"
 
     def mutate(self, item_id: str, fn, *, archive_as: str | None = None,
-               lock_wait: int = LOCK_WAIT_S) -> dict:
+               lock_wait: int = LOCK_WAIT_S, finished_ok: bool = False) -> dict:
         guard_write()
+        if finished_ok:
+            raise StoreError("the YAML store cannot change an archived item")
         from backlogrun import cli as br
         return br._mutate_yaml(self.path, item_id, fn, archive_as=archive_as, lock_wait=lock_wait)
 

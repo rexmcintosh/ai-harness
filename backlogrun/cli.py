@@ -380,6 +380,15 @@ def load_active(cfg: Config, *, with_body: bool = True) -> dict:
     return load_yaml(cfg.backlog_path)
 
 
+def get_active(cfg: Config, item_id: str) -> dict | None:
+    """One active item (prompt included), or None. In Notion this reads one page, not the list."""
+    if cfg.uses_notion:
+        from backlogstore.mapping import FINISHED, public
+        it = notion_store(cfg).get(item_id)
+        return public(it) if it and it.get("status") not in FINISHED else None
+    return find_item(load_yaml(cfg.backlog_path), item_id)
+
+
 def load_archive(cfg: Config) -> dict:
     """Finished items (done/dropped). In Notion they stay in the database; the frozen
     archive.yaml beside the old file is history and is not read."""
@@ -1831,7 +1840,7 @@ def _rework_plan(cfg: Config, item: dict, *, force: bool = False) -> Planned:
 
 def _rework_target(cfg: Config, iid: str, *, force: bool = False) -> tuple[dict, Planned] | None:
     """The item and its plan, or None once the one-sentence refusal is on stderr."""
-    item = find_item(load_active(cfg), iid)
+    item = get_active(cfg, iid)
     if item is None:
         print(f"rework {iid}: not an active item", file=sys.stderr)
         return None
@@ -1888,7 +1897,7 @@ def cmd_rework(args, cfg: Config) -> int:
 
         # A Changes decision invalidates the old approval identity before any session starts.
         mutate_backlog(cfg, args.item, lambda current: current.pop("reviewed_sha", None))
-        planned.item = find_item(load_active(cfg), args.item) or item
+        planned.item = get_active(cfg, args.item) or item
         ensure_state(cfg)
         write_session_settings(cfg)
         result = work_one(cfg, planned, reviewer=(False if args.no_council else None),
@@ -2063,7 +2072,7 @@ def cmd_show(args, cfg: Config) -> int:
 
 def cmd_diff(args, cfg: Config) -> int:
     iid = resolve_ref(cfg, args.item)
-    it = find_item(load_active(cfg), iid)
+    it = get_active(cfg, iid)
     if not it:
         print(f"backlog-run: no active item {iid}", file=sys.stderr)
         return 1
@@ -2109,8 +2118,7 @@ def _release_branch(cfg: Config, repo: str, branch: str, *, force: bool, action:
 
 def approve_one(cfg: Config, iid: str, *, log=print, allow_held: bool = False,
                 expected_reviewed_sha: str | None = None) -> bool:
-    doc = load_active(cfg)
-    it = find_item(doc, iid)
+    it = get_active(cfg, iid)
     if not it:
         log(f"approve {iid}: not an active item"); return False
     if not it.get("branch"):
@@ -2190,8 +2198,7 @@ def approve_one(cfg: Config, iid: str, *, log=print, allow_held: bool = False,
 
 
 def drop_one(cfg: Config, iid: str, *, log=print) -> bool:
-    doc = load_active(cfg)
-    it = find_item(doc, iid)
+    it = get_active(cfg, iid)
     if not it:
         log(f"drop {iid}: not an active item"); return False
     if it.get("status") not in ("in_review", "held"):

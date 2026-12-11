@@ -433,3 +433,53 @@ def test_runner_items_carry_no_store_bookkeeping(store, tmp_path):
     cfg = notion_cfg(tmp_path, store)
     item = br.load_active(cfg)["items"][0]
     assert not [k for k in item if k.startswith("_")]
+
+
+def test_items_load_oldest_first(store, fake):
+    for n in range(3):
+        store.add(full_item(id=f"2026-12-11-item-{n}", status="open"))
+    for i, page in enumerate(fake.pages.values()):
+        page["created_time"] = f"2026-12-11T10:0{2 - i}:00.000Z"          # reversed
+    ids = [i["id"] for i in store.load(with_body=False)[0]]
+    assert ids == ["2026-12-11-item-2", "2026-12-11-item-1", "2026-12-11-item-0"]
+    for page in fake.pages.values():
+        page["created_time"] = "2026-12-11T10:00:00.000Z"                   # same minute
+    ids = [i["id"] for i in store.load(with_body=False)[0]]
+    assert ids == ["2026-12-11-item-0", "2026-12-11-item-1", "2026-12-11-item-2"]
+
+
+def test_finished_items_are_not_mutated_without_finished_ok(store, monkeypatch):
+    store.add(full_item(status="done"))
+    with pytest.raises(KeyError, match="finished"):
+        store.mutate("2026-12-11-sample-item", lambda it: None)
+    rc, _, err = run_cli(["set", "2026-12-11-sample-item"], store, json.dumps({"status": "open"}), monkeypatch)
+    assert rc == 1
+    rc, _, _ = run_cli(["set", "2026-12-11-sample-item", "--finished-ok"], store, json.dumps({"status": "open"}), monkeypatch)
+    assert rc == 0 and store.get("2026-12-11-sample-item")["status"] == "open"
+
+
+def test_set_to_done_archives_in_yaml_too(tmp_path, monkeypatch):
+    path = tmp_path / "backlog.yaml"
+    br.write_yaml_atomic(str(path), {"items": [full_item(status="in_review")]})
+    st = YamlStore(str(path))
+    rc, _, _ = run_cli(["set", "2026-12-11-sample-item"], st, json.dumps({"status": "done"}), monkeypatch)
+    assert rc == 0
+    active, finished = st.load()
+    assert not active and finished[0]["status"] == "done"
+
+
+def test_set_validates_the_whole_item(store, monkeypatch):
+    store.add(full_item(status="open"))
+    rc, _, err = run_cli(["set", "2026-12-11-sample-item"], store, json.dumps({"prompt": None}), monkeypatch)
+    assert rc == 2 and "prompt" in err
+    rc, _, err = run_cli(["set", "2026-12-11-sample-item"], store, json.dumps({"repo": "../x"}), monkeypatch)
+    assert rc == 2 and "folder name" in err
+
+
+def test_runner_single_item_commands_read_one_page(store, fake, tmp_path):
+    for n in range(5):
+        store.add(full_item(id=f"2026-12-11-item-{n}", status="in_review"))
+    cfg = notion_cfg(tmp_path, store)
+    fake.calls.clear()
+    assert br.get_active(cfg, "2026-12-11-item-3")["id"] == "2026-12-11-item-3"
+    assert len([c for c in fake.calls if c[0] == "CHILDREN"]) == 1

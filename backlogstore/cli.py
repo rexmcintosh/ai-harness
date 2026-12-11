@@ -62,6 +62,24 @@ def _read_stdin_json():
         raise ValueError(f"stdin is not JSON: {e}") from None
 
 
+def _validate_existing(item: dict) -> None:
+    """The whole item after a change must still be a valid item."""
+    iid = item.get("id")
+    if not isinstance(item.get("title"), str) or not item["title"].strip():
+        raise ValueError(f"{iid}: title cannot be empty")
+    if item.get("status") not in m.STATUS_TO_NOTION:
+        raise ValueError(f"{iid}: status must be one of {', '.join(m.STATUS_TO_NOTION)}")
+    kind = item.get("kind", "Task")
+    if kind not in m.KINDS:
+        raise ValueError(f"{iid}: kind must be Task or Project")
+    if kind == "Task":
+        repo = item.get("repo")
+        if not isinstance(repo, str) or not REPO_RE.match(repo) or ".." in repo:
+            raise ValueError(f"{iid}: repo must be one folder name under ~/projects, or 'none'")
+        if not isinstance(item.get("prompt"), str) or not item["prompt"].strip():
+            raise ValueError(f"{iid}: prompt cannot be empty")
+
+
 def _validate_new(item: dict) -> dict:
     if not isinstance(item, dict):
         raise ValueError("each item must be a JSON object")
@@ -151,18 +169,21 @@ def cmd_set(args, store) -> int:
     def fn(item):
         if args.if_status and item.get("status") != args.if_status:
             raise StoreError(f"{args.id} is {item.get('status')}, not {args.if_status}; nothing changed")
-        if "repo" in patch and (not isinstance(patch["repo"], str) or not REPO_RE.match(patch["repo"])
-                                or ".." in patch["repo"]):
-            raise ValueError("repo must be one folder name under ~/projects, or 'none'")
         for k, v in patch.items():
             if v is None:
                 item.pop(k, None)
             else:
                 item[k] = v
-        if item.get("status") not in m.STATUS_TO_NOTION:
-            raise ValueError(f"status must be one of {', '.join(m.STATUS_TO_NOTION)}")
+        _validate_existing(item)
 
-    item = store.mutate(args.id, fn)
+    if args.finished_ok:
+        item = store.mutate(args.id, fn, finished_ok=True)
+    elif patch.get("status") in m.FINISHED:
+        # Same lifecycle in both stores: finishing an item archives it (YAML moves it to
+        # archive.yaml; Notion keeps the page with Status Done or Dropped and a Finished date).
+        item = store.mutate(args.id, fn, archive_as=patch["status"])
+    else:
+        item = store.mutate(args.id, fn)
     print(f"updated {item.get('id')} ({item.get('status')})")
     return 0
 
@@ -359,6 +380,8 @@ def build_parser() -> argparse.ArgumentParser:
     st = sub.add_parser("set")
     st.add_argument("id")
     st.add_argument("--if-status")
+    st.add_argument("--finished-ok", action="store_true",
+                    help="change a Done/Dropped item (Notion only), for example to reopen it")
     st.set_defaults(func=cmd_set)
     ex = sub.add_parser("export")
     g = ex.add_mutually_exclusive_group(required=True)

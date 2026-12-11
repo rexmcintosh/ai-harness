@@ -95,9 +95,11 @@ class Notion:
         raise NotionError("Notion retries exhausted")
 
     def query(self, database_id: str, filter_: dict | None = None) -> list[dict]:
+        """All matching pages, oldest first (stable order: migration created pages in file
+        order, and new items are created at the end, as appends to the YAML file were)."""
         out, cursor, seen = [], None, set()
         while True:
-            payload: dict = {"page_size": 100}
+            payload: dict = {"page_size": 100, "sorts": [{"timestamp": "created_time", "direction": "ascending"}]}
             if filter_:
                 payload["filter"] = filter_
             if cursor:
