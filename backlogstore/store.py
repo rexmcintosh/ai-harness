@@ -198,9 +198,11 @@ class NotionStore:
         props = m.changed_properties(m.public(before), m.public(after))
         _, b_body, _ = m.split(m.public(before))
         _, a_body, _ = m.split(m.public(after))
-        body_changed = m.canon(b_body) != m.canon(a_body)
+        # A retry of an already-applied change still cleans up duplicate sections.
+        body_changed = m.canon(b_body) != m.canon(a_body) or m.has_duplicate_sections(blocks)
         if body_changed:
-            new = m.body_blocks(m.public(after))
+            removed = set(b_body) - set(a_body)
+            new = m.body_blocks(m.public(after)) + m.removal_blocks(removed)
             if len(new) > 100:
                 raise StoreError(f"{after.get('id')}: body needs {len(new)} blocks; at most 100 fit in one write")
             if new:

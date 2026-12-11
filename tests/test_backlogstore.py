@@ -499,3 +499,42 @@ def test_append_is_one_request_or_refused():
     n = Notion("token", session=requests.Session())
     with pytest.raises(NotionError, match="one append"):
         n.append("page", [{}] * 101)
+
+
+def test_removed_section_is_masked_even_if_cleanup_fails(store, fake):
+    store.add(full_item())
+    fake.fail["DELETE"] = fake.seen.get("DELETE", 0) + 1
+    with pytest.raises(RuntimeError):
+        store.mutate("2026-12-11-sample-item", lambda it: it.pop("follow_ups"))
+    assert "follow_ups" not in store.get("2026-12-11-sample-item")
+
+
+def test_identical_retry_cleans_duplicate_sections(store, fake):
+    store.add(full_item())
+    fake.fail["DELETE"] = fake.seen.get("DELETE", 0) + 1
+    with pytest.raises(RuntimeError):
+        store.mutate("2026-12-11-sample-item", lambda it: it.update(council="v2"))
+    store.mutate("2026-12-11-sample-item", lambda it: it.update(council="v2"))   # same change again
+    pid = next(iter(fake.pages))
+    titles = [m.plain(b["heading_3"]["rich_text"]) for b in fake.blocks[pid] if b["type"] == "heading_3"]
+    assert len(titles) == len(set(titles))
+    assert store.get("2026-12-11-sample-item")["council"] == "v2"
+
+
+def test_owner_paragraph_under_a_section_does_not_hide_it(store, fake):
+    store.add(full_item())
+    pid = next(iter(fake.pages))
+    blocks = fake.blocks[pid]
+    i = next(n for n, b in enumerate(blocks) if b["type"] == "heading_3" and m.plain(b["heading_3"]["rich_text"]) == "Prompt")
+    blocks.insert(i + 1, {"id": "note", "type": "paragraph",
+                          "paragraph": {"rich_text": [{"text": {"content": "Rex: check this"}, "plain_text": "Rex: check this"}]}})
+    assert store.get("2026-12-11-sample-item")["prompt"] == full_item()["prompt"]
+    store.mutate("2026-12-11-sample-item", lambda it: it.update(prompt="new\n"))
+    assert store.get("2026-12-11-sample-item")["prompt"] == "new\n"
+    assert any(b["id"] == "note" for b in fake.blocks[pid])
+
+
+def test_finished_ok_with_done_stamps_finished(store, monkeypatch):
+    store.add(full_item(status="held"))
+    rc, _, _ = run_cli(["set", "2026-12-11-sample-item", "--finished-ok"], store, json.dumps({"status": "done"}), monkeypatch)
+    assert rc == 0 and store.get("2026-12-11-sample-item")["finished"]

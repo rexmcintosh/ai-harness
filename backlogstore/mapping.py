@@ -276,35 +276,60 @@ def body_blocks(item: dict) -> list[dict]:
     return blocks
 
 
+HEADINGS = ("heading_1", "heading_2", "heading_3")
+
+
+def _section_title(b: dict) -> str | None:
+    t = b.get("type")
+    return plain(b[t].get("rich_text", [])) if t in HEADINGS else None
+
+
 def owned_block_ids(blocks: list[dict]) -> list[str]:
-    """Blocks this module wrote: our headings and the code blocks right after them."""
+    """Blocks this module wrote: our headings and the code blocks under them, up to the next
+    heading (an owner's paragraph in between is skipped and kept)."""
     ids, inside = [], False
     for b in blocks:
-        t = b.get("type")
-        if t == "heading_3" and plain(b["heading_3"].get("rich_text", [])) in BODY_TITLES:
+        title = _section_title(b)
+        if title is not None:
+            inside = b.get("type") == "heading_3" and title in BODY_TITLES
+            if inside:
+                ids.append(b["id"])
+        elif b.get("type") == "code" and inside:
             ids.append(b["id"])
-            inside = True
-        elif t == "code" and inside:
-            ids.append(b["id"])
-        else:
-            inside = False
     return ids
 
 
+def has_duplicate_sections(blocks: list[dict]) -> bool:
+    titles = [_section_title(b) for b in blocks if b.get("type") == "heading_3"]
+    titles = [t for t in titles if t in BODY_TITLES]
+    return len(titles) != len(set(titles))
+
+
 def read_body(blocks: list[dict]) -> dict:
+    """Section text by key. A later copy of a section replaces an earlier one; an empty
+    section is a removal marker (the key is absent)."""
     out, current = {}, None
     for b in blocks:
-        t = b.get("type")
-        if t == "heading_3":
-            current = BODY_TITLES.get(plain(b["heading_3"].get("rich_text", [])))
+        title = _section_title(b)
+        if title is not None:
+            current = BODY_TITLES.get(title) if b.get("type") == "heading_3" else None
             if current:
-                out[current] = ""        # a later copy of a section replaces an earlier one
+                out[current] = ""
             continue
-        if t == "code" and current:
+        if b.get("type") == "code" and current:
             out[current] += plain(b["code"].get("rich_text", []))
-            continue
-        current = None
-    return out
+    return {k: v for k, v in out.items() if v != ""}
+
+
+def removal_blocks(keys) -> list[dict]:
+    """An empty copy of each removed section: it masks the old text until cleanup."""
+    blocks = []
+    for key, title in BODY:
+        if key in keys:
+            blocks.append({"object": "block", "type": "heading_3", "heading_3": {"rich_text": rich(title)}})
+            blocks.append({"object": "block", "type": "code",
+                           "code": {"rich_text": [{"type": "text", "text": {"content": ""}}], "language": "plain text"}})
+    return blocks
 
 
 # ----------------------------------------------------------------------------- page -> item

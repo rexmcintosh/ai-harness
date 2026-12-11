@@ -176,7 +176,9 @@ def cmd_set(args, store) -> int:
                 item[k] = v
         _validate_existing(item)
 
-    if args.finished_ok:
+    if args.finished_ok and patch.get("status") in m.FINISHED:
+        item = store.mutate(args.id, fn, archive_as=patch["status"], finished_ok=True)
+    elif args.finished_ok:
         item = store.mutate(args.id, fn, finished_ok=True)
     elif patch.get("status") in m.FINISHED:
         # Same lifecycle in both stores: finishing an item archives it (YAML moves it to
