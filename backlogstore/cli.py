@@ -237,6 +237,18 @@ def cmd_migrate(args, store) -> int:
     dupes = {i for i in ids if ids.count(i) > 1}
     if dupes:
         raise ValueError(f"duplicate ids in {args.source}: {sorted(dupes)}")
+    problems = []
+    for it in source:
+        try:
+            _validate_existing({**it, "kind": it.get("kind", "Task")})
+            if not isinstance(it.get("id"), str) or not ID_RE.match(it["id"]):
+                raise ValueError(f"{it.get('id')!r}: id must look like YYYY-MM-DD-some-slug")
+            if len(m.body_blocks(it)) > 100:
+                raise ValueError(f"{it['id']}: body needs more than 100 blocks")
+        except ValueError as e:
+            problems.append(str(e))
+    if problems:
+        raise ValueError("nothing written; fix these items first:\n  " + "\n  ".join(problems))
     planned = []
     for it in source:
         it = dict(it)

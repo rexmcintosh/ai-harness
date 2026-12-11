@@ -63,7 +63,9 @@ class Notion:
     def call(self, method: str, path: str, payload=None) -> dict:
         """429 always waits and retries; a 5xx is retried only for reads and queries, because
         a retried create could make a duplicate page (callers check by Item ID instead)."""
-        idempotent = method == "GET" or (method == "POST" and path.endswith("/query"))
+        # PATCH of page properties sets absolute values, so repeating it is harmless.
+        idempotent = (method == "GET" or (method == "POST" and path.endswith("/query"))
+                      or (method == "PATCH" and path.startswith("/pages/")))
         for attempt in range(5):
             self._pace()
             try:
@@ -127,5 +129,7 @@ class Notion:
             seen.add(cursor)
 
     def append(self, block_id: str, blocks: list[dict]) -> None:
-        for i in range(0, len(blocks), 90):
-            self.call("PATCH", f"/blocks/{block_id}/children", {"children": blocks[i:i + 90]})
+        """One request, so the blocks land together or not at all (Notion allows 100)."""
+        if len(blocks) > 100:
+            raise NotionError(f"{len(blocks)} blocks do not fit in one append (100 at most)")
+        self.call("PATCH", f"/blocks/{block_id}/children", {"children": blocks})

@@ -201,6 +201,8 @@ class NotionStore:
         body_changed = m.canon(b_body) != m.canon(a_body)
         if body_changed:
             new = m.body_blocks(m.public(after))
+            if len(new) > 100:
+                raise StoreError(f"{after.get('id')}: body needs {len(new)} blocks; at most 100 fit in one write")
             if new:
                 self.n.append(page_id, new)
         if props:

@@ -483,3 +483,19 @@ def test_runner_single_item_commands_read_one_page(store, fake, tmp_path):
     fake.calls.clear()
     assert br.get_active(cfg, "2026-12-11-item-3")["id"] == "2026-12-11-item-3"
     assert len([c for c in fake.calls if c[0] == "CHILDREN"]) == 1
+
+
+def test_migrate_validates_every_item_before_writing(store, monkeypatch, tmp_path):
+    src = tmp_path / "backlog.yaml"
+    br.write_yaml_atomic(str(src), {"items": [full_item(), full_item(id="2026-12-11-bad", repo="../x")]})
+    rc, _, err = run_cli(["migrate", "--from", str(src)], store, "", monkeypatch)
+    assert rc == 2 and "nothing written" in err and "2026-12-11-bad" in err
+    assert not store.n.pages
+
+
+def test_append_is_one_request_or_refused():
+    from backlogstore.notion import Notion, NotionError
+    import requests
+    n = Notion("token", session=requests.Session())
+    with pytest.raises(NotionError, match="one append"):
+        n.append("page", [{}] * 101)
