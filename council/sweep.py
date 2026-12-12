@@ -13,18 +13,11 @@ from pathlib import Path
 
 from .models import Panel, Finding, SweepFinding, SweepReport
 from .engine import run_panel
+from .files import text_files
 from .prompts import SWEEP_SUMMARY
 from .jsonparse import loads_lenient
 
 _SEVERITY_ORDER = {"critical": 4, "high": 3, "med": 2, "medium": 2, "low": 1, "info": 0}
-
-
-def _looks_binary(path: Path) -> bool:
-    try:
-        with open(path, "rb") as fh:
-            return b"\x00" in fh.read(4096)
-    except OSError:
-        return True
 
 
 def chunk_repo(path: str, *, cap: int, max_chunks: int):
@@ -32,18 +25,7 @@ def chunk_repo(path: str, *, cap: int, max_chunks: int):
     and symlinks (the same exclusions as `council review`). Bounded by `max_chunks`;
     returns ``(chunks, dropped)`` where ``dropped`` is the count of eligible files
     left out by the cap — surfaced so coverage is never silently truncated."""
-    root = Path(path)
-    files = sorted(root.rglob("*")) if root.is_dir() else [root]
-    eligible = []
-    for f in files:
-        if f.is_symlink() or not f.is_file():
-            continue
-        if any(p.startswith(".") for p in f.parts):
-            continue
-        if _looks_binary(f):
-            continue
-        eligible.append(f)
-
+    eligible = list(text_files(Path(path)))
     chunks = []
     for f in eligible[:max_chunks]:
         try:

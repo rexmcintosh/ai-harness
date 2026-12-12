@@ -35,6 +35,21 @@ def test_chunk_repo_respects_max_chunks_and_reports_dropped(tmp_path):
     assert dropped == 2   # nothing silently dropped — the count is surfaced
 
 
+def test_chunk_repo_counts_only_visible_regular_text_files(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    hidden = repo / ".cache"
+    hidden.mkdir()
+    (hidden / "private.txt").write_text("skip")
+    (repo / "alias").symlink_to(hidden, target_is_directory=True)
+    (repo / "a").mkdir()
+    first = repo / "a" / "first"
+    first.write_text("first")
+    (repo / "a.txt").write_text("second")
+    assert chunk_repo(str(repo), cap=100, max_chunks=1) == ([(str(first), "first")], 1)
+    assert chunk_repo(str(hidden), cap=100, max_chunks=1) == ([], 0)
+
+
 # --- dedup_findings ---------------------------------------------------------
 
 def test_dedup_merges_same_point_across_chunks():
