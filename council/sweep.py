@@ -29,7 +29,9 @@ def chunk_repo(path: str, *, cap: int, max_chunks: int):
     chunks = []
     for f in eligible[:max_chunks]:
         try:
-            text = f.read_text(errors="ignore")[:cap]
+            with f.open(errors="ignore") as stream:
+                # Preserve the old slice semantics for negative caps.
+                text = stream.read(cap) if cap >= 0 else stream.read()[:cap]
         except OSError:
             continue
         chunks.append((str(f), text))
