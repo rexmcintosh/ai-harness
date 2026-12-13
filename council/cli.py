@@ -10,6 +10,7 @@ from . import __version__, backup
 from .config import load_panels, get_api_key, Settings, truncate, resolve_budget, chair_for
 from .venice import VeniceClient
 from .engine import run_panel
+from .files import text_files
 from .router import pick_panel
 from .synthesize import synthesize
 from .render import render_backup_banner, render_markdown, render_terminal
@@ -59,28 +60,12 @@ def _gather_context(question: str, files: list[str], cap: int) -> str:
     return truncate("\n\n".join(parts), cap)
 
 
-def _looks_binary(path: Path) -> bool:
-    try:
-        with open(path, "rb") as fh:
-            return b"\x00" in fh.read(4096)
-    except OSError:
-        return True
-
-
 def _read_for_review(path_arg: str, cap: int) -> str:
     """Read a file or directory into review text. Skips dotfiles (.env/.git),
     binary and unreadable files, and enforces the byte budget DURING collection
     so a huge tree can't build a giant string before truncation."""
-    pth = Path(path_arg)
-    files = sorted(pth.rglob("*")) if pth.is_dir() else [pth]
     parts, used = [], 0
-    for f in files:
-        if f.is_symlink():
-            continue  # never follow a symlink out of the tree to the API
-        if not f.is_file() or any(p.startswith(".") for p in f.parts):
-            continue
-        if _looks_binary(f):
-            continue
+    for f in text_files(Path(path_arg)):
         try:
             # Bounded read: never pull more than the whole budget from one file,
             # so a single multi-GB file can't exhaust memory before truncation.

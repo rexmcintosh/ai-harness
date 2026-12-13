@@ -35,6 +35,44 @@ def test_chunk_repo_respects_max_chunks_and_reports_dropped(tmp_path):
     assert dropped == 2   # nothing silently dropped — the count is surfaced
 
 
+def test_chunk_repo_counts_only_visible_regular_text_files(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    hidden = repo / ".cache"
+    hidden.mkdir()
+    (hidden / "private.txt").write_text("skip")
+    (repo / "alias").symlink_to(hidden, target_is_directory=True)
+    (repo / "a").mkdir()
+    first = repo / "a" / "first"
+    first.write_text("first")
+    (repo / "a.txt").write_text("second")
+    assert chunk_repo(str(repo), cap=100, max_chunks=1) == ([(str(first), "first")], 1)
+    assert chunk_repo(str(hidden), cap=100, max_chunks=1) == ([], 0)
+
+
+def test_chunk_repo_reads_only_the_requested_characters(tmp_path, monkeypatch):
+    from pathlib import Path
+    from unittest.mock import Mock
+
+    source = tmp_path / "text"
+    source.write_bytes("é\r\nαβ".encode())
+    assert chunk_repo(str(source), cap=-1, max_chunks=1) == ([(str(source), "é\nα")], 0)
+    assert chunk_repo(str(source), cap=0, max_chunks=1) == ([(str(source), "")], 0)
+    original = Path.open
+    reads = []
+
+    def track_open(path, mode="r", *args, **kwargs):
+        stream = original(path, mode, *args, **kwargs)
+        if path == source and "b" not in mode:
+            stream.read = Mock(wraps=stream.read)
+            reads.append(stream.read)
+        return stream
+
+    monkeypatch.setattr(Path, "open", track_open)
+    assert chunk_repo(str(source), cap=3, max_chunks=1) == ([(str(source), "é\nα")], 0)
+    reads[0].assert_called_once_with(3)
+
+
 # --- dedup_findings ---------------------------------------------------------
 
 def test_dedup_merges_same_point_across_chunks():

@@ -101,6 +101,50 @@ def test_read_for_review_enforces_byte_budget(tmp_path):
     assert len(text.encode()) < 5000 * 3  # bounded during collection, not unbounded
 
 
+def test_review_stops_walking_in_path_order_at_budget(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    first = tmp_path / "a" / "first.txt"
+    first.parent.mkdir()
+    first.write_text("x" * 1000)
+    (tmp_path / "a.txt").write_text("later")
+    hidden = tmp_path / ".cache"
+    later = tmp_path / "z"
+    hidden.mkdir()
+    later.mkdir()
+    scanned = []
+    iterdir = Path.iterdir
+
+    def record(path):
+        scanned.append(path)
+        return iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", record)
+    text = cli._read_for_review(str(tmp_path), cap=500)
+    assert text.startswith(f"--- {first} ---\n")
+    assert scanned == [tmp_path, first.parent]
+
+
+def test_directory_read_error_does_not_hide_readable_siblings(tmp_path, monkeypatch):
+    from pathlib import Path
+    from council.sweep import chunk_repo
+
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    good = tmp_path / "good.txt"
+    good.write_text("ok")
+    iterdir = Path.iterdir
+
+    def unreadable(path):
+        if path == bad:
+            raise OSError("directory read failed")
+        return iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", unreadable)
+    assert cli._read_for_review(str(tmp_path), cap=500) == f"--- {good} ---\nok"
+    assert chunk_repo(str(tmp_path), cap=500, max_chunks=1) == ([(str(good), "ok")], 0)
+
+
 def test_review_diff_surfaces_git_failure(capsys, member_json, monkeypatch):
     settings, panels, client = _env(member_json)
     import subprocess, pytest
