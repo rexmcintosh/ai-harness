@@ -292,7 +292,7 @@ def execute(task: dict, run_id: str, state_dir: str, projects: str) -> dict:
     }
     _write_yaml_store(backlog_path, item)
     cfg = backlogrun.Config(
-        backlog_path=str(backlog_path),
+        backlog_path=str(backlog_path), store="yaml",   # its own one-item file, never the shared list
         state_dir=str(root / "runner"),
         projects=str(Path(projects).resolve()),
         git_enabled=False,

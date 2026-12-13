@@ -106,6 +106,9 @@ DENY_RULES = [
     "Bash(crontab*)", "Bash(systemctl*)", "Bash(sudo*)", "Bash(docker*)",
     "Bash(tg-send*)", "Bash(*/tg-send*)", "Bash(mail*)", "Bash(sendmail*)",
     "Bash(pipx install*)", "Bash(pipx reinstall*)", "Bash(pipx uninstall*)",
+    # The shared backlog (Notion since 2026-12) changes only through trusted callers.
+    # `backlog` also refuses writes itself when BACKLOG_RUN=1.
+    "Bash(backlog *)", "Bash(*/bin/backlog *)",
 ]
 
 # ----------------------------------------------------------------------------- config
@@ -139,6 +142,23 @@ class Config:
     item_estimate: int = 20 * 60      # what one item usually takes, for the stop-time check
     keep_worktree: bool = False
     extra: dict = field(default_factory=dict)
+    # "", "yaml" or "notion". Empty: the shared default backlog follows BACKLOG_STORE
+    # (environment, then ~/.env); an explicit other backlog_path (tests, the work queue's
+    # one-item files) is always a YAML file.
+    store: str = ""
+
+    def store_kind(self) -> str:
+        if self.store:
+            return self.store
+        default = os.path.join(PROJECTS, "backlog", "backlog.yaml")
+        if os.path.realpath(self.backlog_path) != os.path.realpath(default):
+            return "yaml"
+        from backlogstore.store import store_setting
+        return store_setting(self.env_file)
+
+    @property
+    def uses_notion(self) -> bool:
+        return self.store_kind() == "notion"
 
     @property
     def archive_path(self) -> str:
@@ -341,25 +361,73 @@ def _reconcile(doc: dict, arch: dict) -> list[str]:
     return dupes
 
 
-def mutate_backlog(cfg: Config, item_id: str, fn, *, archive_as: str | None = None) -> dict:
-    """Lock -> re-read -> apply fn(item) -> (optionally move to archive) -> atomic write.
-    Returns the updated item. The re-read is the point: never write from a stale copy.
-    fn may raise to abort (nothing is written)."""
-    with BacklogLock(cfg.backlog_path):
-        doc = load_yaml(cfg.backlog_path)
-        arch = load_yaml(cfg.archive_path)
+def notion_store(cfg: Config):
+    """The Notion store for this config, made once per Config."""
+    st = cfg.extra.get("_notion_store")
+    if st is None:
+        from backlogstore.store import NotionStore
+        st = NotionStore.from_env(cfg.env_file)
+        cfg.extra["_notion_store"] = st
+    return st
+
+
+def load_active(cfg: Config, *, with_body: bool = True) -> dict:
+    """Active items ({"items": [...]}) from whichever store is live. with_body=False skips
+    the per-page prompt reads in Notion (YAML always has everything)."""
+    if cfg.uses_notion:
+        from backlogstore.mapping import public
+        return {"items": [public(i) for i in notion_store(cfg).load(with_body=with_body)[0]]}
+    return load_yaml(cfg.backlog_path)
+
+
+def get_active(cfg: Config, item_id: str) -> dict | None:
+    """One active item (prompt included), or None. In Notion this reads one page, not the list."""
+    if cfg.uses_notion:
+        from backlogstore.mapping import FINISHED, public
+        it = notion_store(cfg).get(item_id)
+        return public(it) if it and it.get("status") not in FINISHED else None
+    return find_item(load_yaml(cfg.backlog_path), item_id)
+
+
+def load_archive(cfg: Config) -> dict:
+    """Finished items (done/dropped). In Notion they stay in the database; the frozen
+    archive.yaml beside the old file is history and is not read."""
+    if cfg.uses_notion:
+        from backlogstore.mapping import public
+        return {"items": [public(i) for i in notion_store(cfg).load(with_body=False)[1]]}
+    return load_yaml(cfg.archive_path)
+
+
+def mutate_backlog(cfg: Config, item_id: str, fn, *, archive_as: str | None = None,
+                   lock_wait: int | None = None) -> dict:
+    """Re-read -> apply fn(item) -> (optionally finish it) -> write. Returns the updated item.
+    The re-read is the point: never write from a stale copy. fn may raise to abort."""
+    if cfg.uses_notion:
+        kw = {} if lock_wait is None else {"lock_wait": lock_wait}
+        return notion_store(cfg).mutate(item_id, fn, archive_as=archive_as, **kw)
+    return _mutate_yaml(cfg.backlog_path, item_id, fn, archive_as=archive_as, lock_wait=lock_wait)
+
+
+def _mutate_yaml(backlog_path: str, item_id: str, fn, *, archive_as: str | None = None,
+                 lock_wait: int | None = None) -> dict:
+    """Lock -> re-read -> apply fn(item) -> (optionally move to archive) -> atomic write."""
+    archive_path = os.path.join(os.path.dirname(backlog_path), "archive.yaml")
+    lock = BacklogLock(backlog_path) if lock_wait is None else BacklogLock(backlog_path, wait_s=lock_wait)
+    with lock:
+        doc = load_yaml(backlog_path)
+        arch = load_yaml(archive_path)
         for dupe in _reconcile(doc, arch):
             print(f"backlog-run: {dupe} was in both files (interrupted archive move); archive wins", file=sys.stderr)
         item = find_item(doc, item_id)
         if item is None:
-            raise KeyError(f"item {item_id} not found in {cfg.backlog_path}")
+            raise KeyError(f"item {item_id} not found in {backlog_path}")
         fn(item)
         if archive_as:
             item["status"] = archive_as
             doc["items"] = [it for it in doc["items"] if it.get("id") != item_id]
             arch["items"].append(item)
-            write_yaml_atomic(cfg.archive_path, arch)   # archive first: a crash here duplicates, never loses
-        write_yaml_atomic(cfg.backlog_path, doc)
+            write_yaml_atomic(archive_path, arch)   # archive first: a crash here duplicates, never loses
+        write_yaml_atomic(backlog_path, doc)
         return item
 
 
@@ -367,6 +435,8 @@ def backlog_commit(cfg: Config, message: str, *, push: bool = False) -> str:
     """Commit backlog.yaml/archive.yaml in the backlog repo. `work` never pushes (C1 —
     feedback-sync's pushIfAhead publishes it within 15 min); approve/drop, being human
     commands, may. Best-effort: a git problem is reported, never fatal."""
+    if cfg.uses_notion:
+        return "saved in Notion"
     if not cfg.git_enabled:
         return "git skipped (BACKLOG_RUN_GIT=0)"
     repo = cfg.backlog_dir
@@ -1665,7 +1735,7 @@ def cmd_work(args, cfg: Config) -> int:
     except ValueError as e:
         print(f"work: {e}", file=sys.stderr)
         return 2
-    items = load_yaml(cfg.backlog_path)["items"]
+    items = load_active(cfg)["items"]
     use_gate = gate_mod.enabled() and not getattr(args, "no_gate", False)
     planned = plan(cfg, items, only=args.only, repo_filter=args.repo, max_items=args.max_items,
                    gate=(lambda it: gate_mod.check(it)) if use_gate else None)
@@ -1770,7 +1840,7 @@ def _rework_plan(cfg: Config, item: dict, *, force: bool = False) -> Planned:
 
 def _rework_target(cfg: Config, iid: str, *, force: bool = False) -> tuple[dict, Planned] | None:
     """The item and its plan, or None once the one-sentence refusal is on stderr."""
-    item = find_item(load_yaml(cfg.backlog_path), iid)
+    item = get_active(cfg, iid)
     if item is None:
         print(f"rework {iid}: not an active item", file=sys.stderr)
         return None
@@ -1827,7 +1897,7 @@ def cmd_rework(args, cfg: Config) -> int:
 
         # A Changes decision invalidates the old approval identity before any session starts.
         mutate_backlog(cfg, args.item, lambda current: current.pop("reviewed_sha", None))
-        planned.item = find_item(load_yaml(cfg.backlog_path), args.item) or item
+        planned.item = get_active(cfg, args.item) or item
         ensure_state(cfg)
         write_session_settings(cfg)
         result = work_one(cfg, planned, reviewer=(False if args.no_council else None),
@@ -1884,7 +1954,7 @@ def _diff_stat(cfg: Config, item: dict) -> str:
 
 def write_report(cfg: Config) -> str:
     ensure_state(cfg)
-    items = load_yaml(cfg.backlog_path)["items"]
+    items = load_active(cfg, with_body=False)["items"]
     review = [it for it in items if it.get("status") == "in_review"]
     held = [it for it in items if it.get("status") == "held"]
     opens = [it for it in items if it.get("status") == "open"]
@@ -1964,7 +2034,7 @@ def cmd_report(args, cfg: Config) -> int:
 
 
 def cmd_list(args, cfg: Config) -> int:
-    items = load_yaml(cfg.backlog_path)["items"]
+    items = load_active(cfg, with_body=False)["items"]
     for st in ACTIVE_STATES:
         for it in items:
             if it.get("status") == st:
@@ -1975,7 +2045,12 @@ def cmd_list(args, cfg: Config) -> int:
 
 def cmd_show(args, cfg: Config) -> int:
     iid = resolve_ref(cfg, args.item)
-    it = find_item(load_yaml(cfg.backlog_path), iid) or find_item(load_yaml(cfg.archive_path), iid)
+    if cfg.uses_notion:
+        from backlogstore.mapping import public
+        it = notion_store(cfg).get(iid)          # one item, body included, active or finished
+        it = public(it) if it else None
+    else:
+        it = find_item(load_active(cfg), iid) or find_item(load_archive(cfg), iid)
     if not it:
         print(f"backlog-run: no item {iid}", file=sys.stderr)
         return 1
@@ -1997,7 +2072,7 @@ def cmd_show(args, cfg: Config) -> int:
 
 def cmd_diff(args, cfg: Config) -> int:
     iid = resolve_ref(cfg, args.item)
-    it = find_item(load_yaml(cfg.backlog_path), iid)
+    it = get_active(cfg, iid)
     if not it:
         print(f"backlog-run: no active item {iid}", file=sys.stderr)
         return 1
@@ -2043,8 +2118,7 @@ def _release_branch(cfg: Config, repo: str, branch: str, *, force: bool, action:
 
 def approve_one(cfg: Config, iid: str, *, log=print, allow_held: bool = False,
                 expected_reviewed_sha: str | None = None) -> bool:
-    doc = load_yaml(cfg.backlog_path)
-    it = find_item(doc, iid)
+    it = get_active(cfg, iid)
     if not it:
         log(f"approve {iid}: not an active item"); return False
     if not it.get("branch"):
@@ -2124,8 +2198,7 @@ def approve_one(cfg: Config, iid: str, *, log=print, allow_held: bool = False,
 
 
 def drop_one(cfg: Config, iid: str, *, log=print) -> bool:
-    doc = load_yaml(cfg.backlog_path)
-    it = find_item(doc, iid)
+    it = get_active(cfg, iid)
     if not it:
         log(f"drop {iid}: not an active item"); return False
     if it.get("status") not in ("in_review", "held"):

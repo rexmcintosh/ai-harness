@@ -6,6 +6,12 @@ budget-driven loop below is built to start at 18:00 UTC instead; see [Cron](#cro
 Spec: `../docs/superpowers/specs/2026-09-03-backlog-runner-design.md`.
 Contract it obeys: `~/projects/backlog/README.md` § "Safety contract for the 3am runner".
 
+**Where the items live (since the 2026-12 move to Notion):** the shared list is the Notion
+database "Work" when `BACKLOG_STORE=notion` (read from the environment, then `~/.env`), and the
+old `backlog.yaml` / `archive.yaml` when it is `yaml` (rollback). All reads and writes go through
+`backlogstore` (see `../backlogstore/README.md`); the commands, ids and status words below are
+unchanged. In Notion, "archived" means Status Done or Dropped; nothing is committed to git.
+
 Each `open` item is worked by a cold, headless Claude Code session inside its own git
 worktree on a fresh `claude/bl-<slug>` branch of the item's repo, reviewed (council panel for
 code, light review for docs-only; see [Review policy](#review-policy)), and left
