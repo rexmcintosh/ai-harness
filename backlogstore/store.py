@@ -181,7 +181,6 @@ class NotionStore:
             fn(item)
             if archive_as:
                 item["status"] = archive_as
-                item.setdefault("finished", today())
             self._write(page["id"], before, item, blocks)
             return m.public(item)
 

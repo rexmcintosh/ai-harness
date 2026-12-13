@@ -169,7 +169,7 @@ def test_mutate_writes_only_changed_columns_and_finishes(store, fake):
     assert not [c for c in fake.calls if c[0] == "DELETE"]          # body untouched
     done = store.mutate("2026-12-11-sample-item", lambda it: it.update(merged=date(2026, 12, 12)),
                         archive_as="done")
-    assert done["status"] == "done" and done["finished"]
+    assert done["status"] == "done" and "finished" not in done     # no Finished column (2026-12-13)
     active, finished = store.load()
     assert not active and [i["id"] for i in finished] == ["2026-12-11-sample-item"]
 
@@ -534,7 +534,28 @@ def test_owner_paragraph_under_a_section_does_not_hide_it(store, fake):
     assert any(b["id"] == "note" for b in fake.blocks[pid])
 
 
-def test_finished_ok_with_done_stamps_finished(store, monkeypatch):
+def test_finished_ok_with_done_finishes_without_a_stamp(store, monkeypatch):
     store.add(full_item(status="held"))
     rc, _, _ = run_cli(["set", "2026-12-11-sample-item", "--finished-ok"], store, json.dumps({"status": "done"}), monkeypatch)
-    assert rc == 0 and store.get("2026-12-11-sample-item")["finished"]
+    got = store.get("2026-12-11-sample-item")
+    assert rc == 0 and got["status"] == "done" and "finished" not in got and "finished" not in got["_spilled"]
+
+
+REMOVED = ("Mode", "Done when", "Checks", "Finished", "Run ID", "Resume", "Part of")
+
+
+def test_removed_columns_are_never_written_or_set_up():
+    # Removed 2026-12-13: `backlog setup` must not add them back, and a new page must not name them.
+    assert not set(REMOVED) & set(bcli.schema())
+    assert not set(REMOVED) & set(m.properties(full_item()))
+    assert not set(REMOVED) & {name for _, name, _ in m.COLUMNS}
+
+
+def test_legacy_keys_of_removed_columns_round_trip_through_other_fields(store):
+    legacy = {"mode": "Build", "done_when": "tests pass", "checks": "pytest", "finished": "2026-12-12",
+              "run_id": "r1", "resume": "claude --resume x"}
+    store.add(full_item(**legacy))
+    got = store.get("2026-12-11-sample-item")
+    assert {k: got[k] for k in legacy} == legacy
+    assert set(legacy) <= set(got["_spilled"])
+    assert m.canon(m.public(got)) == m.canon(full_item(**legacy))

@@ -182,7 +182,7 @@ def cmd_set(args, store) -> int:
         item = store.mutate(args.id, fn, finished_ok=True)
     elif patch.get("status") in m.FINISHED:
         # Same lifecycle in both stores: finishing an item archives it (YAML moves it to
-        # archive.yaml; Notion keeps the page with Status Done or Dropped and a Finished date).
+        # archive.yaml; Notion keeps the page with Status Done or Dropped).
         item = store.mutate(args.id, fn, archive_as=patch["status"])
     else:
         item = store.mutate(args.id, fn)
@@ -300,14 +300,14 @@ def _verify(store, planned) -> int:
 
 # ----------------------------------------------------------------------------- setup
 
-def schema(database_id: str | None = None) -> dict:
+def schema() -> dict:
     sel = lambda names: {"select": {"options": [{"name": n} for n in names]}}  # noqa: E731
     props = {m.TITLE: {"title": {}}}
     for key, name, kind in m.COLUMNS:
         if kind in ("text", "note"):
             props[name] = {"rich_text": {}}
         elif kind == "select":
-            props[name] = sel({"kind": m.KINDS, "mode": m.MODES, "area": m.AREAS}.get(key, ()))
+            props[name] = sel({"kind": m.KINDS, "area": m.AREAS}.get(key, ()))
         elif kind == "status":
             props[name] = sel(list(m.STATUS_TO_NOTION.values()))
         elif kind in ("date", "datetime"):
@@ -319,8 +319,6 @@ def schema(database_id: str | None = None) -> dict:
         elif kind == "number":
             props[name] = {"number": {"format": "dollar"}}
     props[m.SPILLED] = {"rich_text": {}}
-    if database_id:
-        props[m.PART_OF] = {"relation": {"database_id": database_id, "single_property": {}}}
     return props
 
 
@@ -341,7 +339,7 @@ def cmd_setup(args, _store) -> int:
                                             "title": m.rich(args.title), "is_inline": True,
                                             "properties": schema()})
         print(f"created database {db['id']}")
-    want = schema(db["id"])
+    want = schema()
     have = db.get("properties", {})
     patch = {}
     for name, spec in want.items():
