@@ -39,7 +39,20 @@ Cron jobs call `/home/dev/.local/bin/backlog` by full path (the crontab PATH lac
 
 ## How an item maps to a page
 
-Columns hold short fields (see `mapping.COLUMNS`). The page body holds, under fixed headings and
+Columns hold short fields (see `mapping.COLUMNS`):
+
+- Used every day: Task, Item ID, Status, Repository, Area, Kind, Created, Source, Result,
+  Worked, Merged, Dropped on. `/close`, the feedback sync and the daily snapshot read these.
+- Night runner only (`backlog-run`, paused since 2026-10-10): Not before, Gate OK, Branch,
+  Session, Started, Readiness, Review rounds, Reviewed SHA, Merge commit, Cost USD. They stay in
+  the code and the database, hidden from the views.
+- Removed 2026-12-13 because no reader used them and every item had them blank: Mode,
+  Done when, Checks, Finished, Run ID, Resume, and the Part of relation. `backlog setup` does
+  not add them back. An item that still has one of those keys (an old YAML copy) keeps it under
+  Other fields, so the YAML rollback and `migrate` lose nothing. Finishing an item no longer
+  stamps a date of its own; Merged and Dropped on carry the dates that readers use.
+
+The page body holds, under fixed headings and
 in code blocks so whitespace survives: Prompt, Review (`council`), Follow-ups, Progress, Note (when
 longer than 1,900 characters), and Other fields (YAML of any key without a column). Text the owner
 adds to a page outside those headings is kept. Status words map as: open = Ready,

@@ -25,12 +25,14 @@ STATUS_TO_NOTION = {
 NOTION_TO_STATUS = {v: k for k, v in STATUS_TO_NOTION.items()}
 FINISHED = ("done", "dropped")
 KINDS = ("Task", "Project")
-MODES = ("Investigate", "Build", "Prepare session")
 AREAS = ("Aris Management", "Day job (Cordis)", "Books", "That Made Me", "Swim", "Attain Prep",
          "Ultimate Portugal", "Harness", "Kids", "Kelly", "House (Santo Amaro)", "Health and fitness",
          "Money and tax", "Travel")
 
 # (item key, Notion property, kind). Order is the column order in setup.
+# Removed 2026-12-13 as never used: Mode, Done when, Checks, Finished, Run ID, Resume and the
+# "Part of" self relation. A legacy item that still has one of those keys keeps it in the
+# body's "Other fields", like any other key without a column.
 COLUMNS = [
     ("id", "Item ID", "text"),
     ("kind", "Kind", "select"),
@@ -41,26 +43,19 @@ COLUMNS = [
     ("source", "Source", "text"),
     ("not_before", "Not before", "date"),
     ("gate_ok", "Gate OK", "checkbox"),
-    ("mode", "Mode", "select"),
-    ("done_when", "Done when", "text"),
-    ("checks", "Checks", "text"),
     ("branch", "Branch", "text"),
     ("session", "Session", "text"),
     ("worked_at", "Started", "datetime"),
     ("worked", "Worked", "date"),
     ("merged", "Merged", "date"),
     ("dropped", "Dropped on", "date"),
-    ("finished", "Finished", "date"),
     ("readiness", "Readiness", "text"),
     ("note", "Result", "note"),
     ("review_rounds", "Review rounds", "int"),
     ("reviewed_sha", "Reviewed SHA", "text"),
     ("merge_commit", "Merge commit", "text"),
     ("cost_usd", "Cost USD", "number"),
-    ("run_id", "Run ID", "text"),
-    ("resume", "Resume", "text"),
 ]
-PART_OF = "Part of"          # self relation, Notion-only; never in the item dict
 SPILLED = "Other fields"     # text column: names of the keys kept in the body's "Other fields"
 BODY_KEYS = ("prompt", "council", "follow_ups", "progress")
 COLUMN_BY_KEY = {k: (p, kind) for k, p, kind in COLUMNS}
