@@ -400,7 +400,8 @@ def public(item: dict) -> dict:
 def canon(obj):
     """Equality used by migration checks and change detection: dates and ISO date strings
     are the same value, multi-line text ignores trailing spaces per line (backlog-run's own
-    YAML writer trims them)."""
+    YAML writer trims them), and UTC stamps (`worked_at`) compare to the minute, because
+    a Notion date column keeps minutes only (seen live 2026-12-13)."""
     if isinstance(obj, dict):
         return {k: canon(v) for k, v in obj.items() if not str(k).startswith("_")}
     if isinstance(obj, list):
@@ -409,6 +410,8 @@ def canon(obj):
         return obj.isoformat()
     if isinstance(obj, date):
         return obj.isoformat()
+    if isinstance(obj, str) and DATETIME_RE.match(obj):
+        return obj[:16] + ":00Z"
     if isinstance(obj, str) and "\n" in obj:
         return "\n".join(ln.rstrip() for ln in obj.split("\n"))
     return obj

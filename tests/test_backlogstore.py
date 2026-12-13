@@ -42,8 +42,8 @@ class FakeNotion:
                 for piece in v.get(key, []) or []:
                     piece["plain_text"] = piece["text"]["content"]
             d = v.get("date")
-            if d and "T" in d.get("start", ""):          # Notion adds milliseconds
-                d["start"] = d["start"].replace("+00:00", ".000+00:00")
+            if d and "T" in d.get("start", ""):          # Notion keeps minutes only, adds milliseconds
+                d["start"] = d["start"][:16] + ":00.000+00:00"
         return out
 
     def call(self, method, path, payload=None):
