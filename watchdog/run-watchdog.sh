@@ -15,6 +15,10 @@ CLAUDE_BIN="${WATCHDOG_CLAUDE_BIN:-$(command -v claude || echo /usr/bin/claude)}
 CLAUDE_TIMEOUT="${WATCHDOG_CLAUDE_TIMEOUT:-600}"
 TG_SEND="${WATCHDOG_TG_SEND:-$BASE/bin/tg-send}"
 ENV_FILE="${WATCHDOG_ENV_FILE:-/home/dev/projects/splash_poller/.env}"
+# The investigator's Claude sign-in: the long-lived token from `claude setup-token` (Rex,
+# 2026-12-15). Cron has no login session, and the interactive login expires. Read by name,
+# handed only to the claude call in investigate(); never echoed.
+CLAUDE_TOKEN_FILE="${WATCHDOG_CLAUDE_ENV_FILE:-$HOME/.env}"
 DRY_RUN=0
 [ "${1:-}" = "--dry-run" ] && DRY_RUN=1
 
@@ -125,7 +129,17 @@ send_status() {
 # descriptor (8: narrative.lock, 9: run.lock), so nothing it leaves behind
 # after a timeout kill can keep holding either lock.
 investigate() {
-  "${TIMEOUT_CMD[@]}" "$CLAUDE_BIN" -p "$PROMPT" --model "$MODEL" --allowedTools Read \
+  # The token goes on the claude command alone (an empty value means none: claude then uses
+  # the stored login), never exported to the rest of the run.
+  local token="${CLAUDE_CODE_OAUTH_TOKEN:-}"
+  if [ -z "$token" ]; then
+    # The last line wins; leading spaces and `export ` allowed; drop CR, a " # comment",
+    # spaces and quotes. The same rule as alertwatch.dispatch.claude_token.
+    token="$(sed -n 's/^[[:space:]]*\(export[[:space:]]\+\)\?CLAUDE_CODE_OAUTH_TOKEN=//p' "$CLAUDE_TOKEN_FILE" 2>/dev/null \
+      | tail -n 1 | tr -d '\r' \
+      | sed -e 's/ #.*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e "s/^[\"']//" -e "s/[\"']\$//")"
+  fi
+  CLAUDE_CODE_OAUTH_TOKEN="$token" "${TIMEOUT_CMD[@]}" "$CLAUDE_BIN" -p "$PROMPT" --model "$MODEL" --allowedTools Read \
     --dangerously-skip-permissions --output-format json 2>>"$LOG.err" 8>&- 9>&- \
     | python3 -c "import json,sys
 try: print(json.load(sys.stdin).get('result','').strip())

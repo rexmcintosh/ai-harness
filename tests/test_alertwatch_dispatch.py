@@ -387,6 +387,8 @@ def test_run_gets_guards_and_settings(env):
     assert run_env["MEETTRACK_DB_READ_ONLY"] == "1"
     assert run_env["ALERT_WATCH_RUN"] == "1"
     assert run_env["ALERT_SOURCE"] == "alert-watch"
+    # No Claude session variables; the only CLAUDE* key is the sign-in token, and only when
+    # ~/.env holds one (none here).
     assert not any(k.startswith("CLAUDE") for k in run_env)
     argv = json.loads(env["argv.json"].read_text())
     assert argv[:4] == ["-p", "-", "--output-format", "json"]
@@ -469,6 +471,51 @@ def test_stale_tmp_capture_files_are_removed(env):
     os.utime(tmp, (old, old))
     go(env)
     assert not tmp.exists()
+
+
+def test_run_env_passes_the_claude_token_from_the_env_file(env, tmp_path, monkeypatch):
+    dot_env = tmp_path / "dot-env"
+    dot_env.write_text("OTHER=1\nCLAUDE_CODE_OAUTH_TOKEN=fixture-token\n")
+    monkeypatch.setenv("ALERT_WATCH_ENV_FILE", str(dot_env))
+    e = dispatch.run_env(env["cfg"], "run-1")
+    assert e["CLAUDE_CODE_OAUTH_TOKEN"] == "fixture-token"
+    assert "OTHER" not in e
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "from-environment")
+    assert dispatch.run_env(env["cfg"], "run-2")["CLAUDE_CODE_OAUTH_TOKEN"] == "from-environment"
+
+
+ENV_FILE_SHAPES = [
+    (b"CLAUDE_CODE_OAUTH_TOKEN=plain\n", "plain"),
+    (b'CLAUDE_CODE_OAUTH_TOKEN="quoted"\n', "quoted"),
+    (b"CLAUDE_CODE_OAUTH_TOKEN='single'\n", "single"),
+    (b"CLAUDE_CODE_OAUTH_TOKEN=crlf\r\nOTHER=1\r\n", "crlf"),
+    (b"CLAUDE_CODE_OAUTH_TOKEN=commented # note\n", "commented"),
+    (b"CLAUDE_CODE_OAUTH_TOKEN=old\nCLAUDE_CODE_OAUTH_TOKEN=new\n", "new"),
+    (b"CLAUDE_CODE_OAUTH_TOKEN=\n", ""),
+    (b"export CLAUDE_CODE_OAUTH_TOKEN=exported\n", "exported"),
+    (b"  CLAUDE_CODE_OAUTH_TOKEN=indented\n", "indented"),
+    (b"OTHER_CLAUDE_CODE_OAUTH_TOKEN=not-this\n", ""),
+]
+
+
+@pytest.mark.parametrize("raw, want", ENV_FILE_SHAPES)
+def test_claude_token_reads_common_env_file_shapes(raw, want, tmp_path, monkeypatch):
+    dot_env = tmp_path / "dot-env"
+    dot_env.write_bytes(raw)
+    monkeypatch.setenv("ALERT_WATCH_ENV_FILE", str(dot_env))
+    assert dispatch.claude_token() == want
+
+
+def test_claude_token_ignores_an_unreadable_file(tmp_path, monkeypatch):
+    dot_env = tmp_path / "dot-env"
+    dot_env.write_bytes(b"\xff\xfe not utf-8")
+    monkeypatch.setenv("ALERT_WATCH_ENV_FILE", str(dot_env))
+    assert dispatch.claude_token() == ""
+
+
+def test_run_env_without_a_token_keeps_the_stored_login(env, tmp_path, monkeypatch):
+    monkeypatch.setenv("ALERT_WATCH_ENV_FILE", str(tmp_path / "missing"))
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in dispatch.run_env(env["cfg"], "run-3")
 
 
 def test_run_env_marks_the_run(env):
