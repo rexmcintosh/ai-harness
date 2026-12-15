@@ -42,7 +42,7 @@ Times are Lisbon local time.
 | every 30 min | `ai-harness/watchdog/run-watchdog.sh` (`WATCHDOG_JEV_SHADOW=0`) | Automation watchdog | [watchdog.md](watchdog.md) |
 | Monday 09:00; every 5 min | `python3 -m watchdog.weekly`; `python3 -m watchdog.heal` | Watchdog weekly all-well line; restart of a hung service | [watchdog/README.md](../../watchdog/README.md) |
 | every 15 min; every 15 min; hourly at :23; :10 and :40 | `watchdog.fix_backup`; `watchdog.fix_jobs`; `watchdog.cleanup`; `watchdog.fix_orphans` | No-AI fixers (added 2026-11-27; pause file `~/.local/state/heal/pause`) | [watchdog/README.md](../../watchdog/README.md), "Automatic fixers" |
-| 08:00, 21:00, 23:00, 23:40 UTC (guarded, see above) | `~/.local/bin/diem drain --checkpoint` | DIEM checkpoint drain | [diem-drain.md](diem-drain.md) |
+| OFF since 2026-12-15 (Rex); was 08:00, 21:00, 23:00, 23:40 UTC | `~/.local/bin/diem drain --checkpoint` | DIEM checkpoint drain (commented out) | [diem-drain.md](diem-drain.md) |
 | every 10 min; Monday 08:00 | `~/.local/bin/session-gc snapshot --quiet`; `~/.local/bin/session-gc sweep` | Session worktree hygiene | [session-gc.md](session-gc.md) |
 | Monday 07:30; Monday 07:35 | `ai-harness/setup/superpowers-slim-preamble/reapply.sh`; `~/.local/bin/delegate-hook-off` | Superpowers preamble reapply; keep the delegate nudge hook off | [superpowers-preamble.md](superpowers-preamble.md); [delegate-hook-off.md](delegate-hook-off.md) |
 | hourly at :47 | `ai-harness/setup/claude-codex-mirror/mirror_files.py --apply --quiet` | Claude to Codex file mirror | [setup/claude-codex-mirror/README.md](../../setup/claude-codex-mirror/README.md) |
