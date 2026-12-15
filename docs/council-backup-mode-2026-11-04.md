@@ -182,7 +182,8 @@ The review rounds on this branch also raised these. They stay as they are, for t
 
 - **Not live-tested: a real plan limit.** The words for it come from the tools' known messages and
   Claude's `rate_limit_event`. If the wording changes, the seat still fails, with the tool's text.
-- **The floor can leak a little USD.** A run that starts just above 0.5 DIEM on a key with a USD limit
+- **The floor can leak a little USD.** A run that starts just above the floor (0.5 DIEM until
+  2026-12-15, 3 since) on a key with a USD limit
   can start new calls past 0 for up to 30 seconds before the next balance read, or longer if reads
   fail, and calls in flight finish. One review costs about 0.5 to 1 DIEM, so the worst case is well
   under 1 USD per run. A USD limit of 0 on the key is the only hard stop: then Venice sends the 402.

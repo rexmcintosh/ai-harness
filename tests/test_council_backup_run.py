@@ -1078,6 +1078,20 @@ def _packaged():
     return settings, panels, BackupConfig.from_settings(settings)
 
 
+@pytest.mark.parametrize("diem, switched", [(2.9, True), (3.0, False), (3.1, False)])
+def test_packaged_floor_is_3_diem(diem, switched):
+    """Rex, 2026-12-15: about 7 DIEM a day, so council keeps 3 for everything else."""
+    _settings, _panels, config = _packaged()
+    assert config.diem_floor == 3
+    err = io.StringIO()
+    backup_client = SimpleNamespace(available_tools=lambda: ["claude", "codex"], config=config)
+    client = RunClient(object(), backup_client, config, mode="auto",
+                       credits=lambda: Credits(diem=diem), stderr=err)
+    assert client.prepare() is None
+    assert client.active is switched
+    assert ("BACKUP MODE on" in err.getvalue()) is switched
+
+
 def test_every_panel_seat_chair_and_router_has_a_route_and_the_rules_hold():
     settings, panels, config = _packaged()
     assert panels

@@ -30,7 +30,8 @@ def executable(path: Path, text: str) -> Path:
     return path
 
 
-def run_wrapper(tmp_path: Path, send_rc: int):
+def run_wrapper(tmp_path: Path, send_rc: int, claude_body: str = "printf '{\"result\":\"diagnosis\"}\\n'\n",
+                extra_env: dict | None = None):
     pending = tmp_path / "pending.json"
     pending.write_text(json.dumps({
         "version": 1, "attempt_id": "attempt-1", "detected_at": 1,
@@ -39,7 +40,7 @@ def run_wrapper(tmp_path: Path, send_rc: int):
         "delivery": {"status": "pending"},
     }))
     precheck = executable(tmp_path / "precheck", "#!/usr/bin/env bash\nprintf 'disk full\\nWATCHDOG_JSON:{\"escalate\":true,\"attempt_id\":\"attempt-1\"}\\n'\n")
-    claude = executable(tmp_path / "claude", "#!/usr/bin/env bash\nprintf '{\"result\":\"diagnosis\"}\\n'\n")
+    claude = executable(tmp_path / "claude", "#!/usr/bin/env bash\n" + claude_body)
     receipt = '{"ok":true,"status":"accepted","chat_id":1,"message_ids":[9]}'
     sender = executable(tmp_path / "tg-send", f"#!/usr/bin/env bash\nprintf '{receipt}\\n'\nexit {send_rc}\n")
     env = os.environ.copy()
@@ -54,8 +55,52 @@ def run_wrapper(tmp_path: Path, send_rc: int):
         "WATCHDOG_DELIVERY_LAST": str(tmp_path / "last.json"),
         "WATCHDOG_METRICS": str(tmp_path / "metrics.json"),
     })
+    env.update(extra_env or {})
     result = subprocess.run([str(SCRIPT)], env=env, text=True, capture_output=True)
     return result, pending
+
+
+TOKEN_PROBE = ("printf 'token=%s\\n' \"${CLAUDE_CODE_OAUTH_TOKEN:-unset}\" > \"$PROBE\"\n"
+               "printf '{\"result\":\"diagnosis\"}\\n'\n")
+
+
+def test_investigator_gets_the_claude_token_from_the_env_file(tmp_path):
+    dot_env = tmp_path / "dot-env"
+    dot_env.write_text("OTHER=1\nCLAUDE_CODE_OAUTH_TOKEN=fixture-token\n")
+    probe = tmp_path / "probe"
+    run_wrapper(tmp_path, 0, TOKEN_PROBE, {"WATCHDOG_CLAUDE_ENV_FILE": str(dot_env), "PROBE": str(probe)})
+    assert probe.read_text() == "token=fixture-token\n"
+
+
+# The same shapes as tests/test_alertwatch_dispatch.py: both readers follow one rule.
+ENV_FILE_SHAPES = [
+    (b"CLAUDE_CODE_OAUTH_TOKEN=plain\n", "plain"),
+    (b'CLAUDE_CODE_OAUTH_TOKEN="quoted"\n', "quoted"),
+    (b"CLAUDE_CODE_OAUTH_TOKEN='single'\n", "single"),
+    (b"CLAUDE_CODE_OAUTH_TOKEN=crlf\r\nOTHER=1\r\n", "crlf"),
+    (b"CLAUDE_CODE_OAUTH_TOKEN=commented # note\n", "commented"),
+    (b"CLAUDE_CODE_OAUTH_TOKEN=old\nCLAUDE_CODE_OAUTH_TOKEN=new\n", "new"),
+    (b"CLAUDE_CODE_OAUTH_TOKEN=\n", ""),
+    (b"export CLAUDE_CODE_OAUTH_TOKEN=exported\n", "exported"),
+    (b"  CLAUDE_CODE_OAUTH_TOKEN=indented\n", "indented"),
+    (b"OTHER_CLAUDE_CODE_OAUTH_TOKEN=not-this\n", ""),
+]
+
+
+@pytest.mark.parametrize("raw, want", ENV_FILE_SHAPES)
+def test_investigator_reads_env_files_like_alert_watch(raw, want, tmp_path):
+    dot_env = tmp_path / "dot-env"
+    dot_env.write_bytes(raw)
+    probe = tmp_path / "probe"
+    run_wrapper(tmp_path, 0, TOKEN_PROBE, {"WATCHDOG_CLAUDE_ENV_FILE": str(dot_env), "PROBE": str(probe)})
+    assert probe.read_text() == f"token={want or 'unset'}\n"
+
+
+def test_investigator_without_a_token_keeps_the_stored_login(tmp_path):
+    probe = tmp_path / "probe"
+    run_wrapper(tmp_path, 0, TOKEN_PROBE, {"WATCHDOG_CLAUDE_ENV_FILE": str(tmp_path / "missing"),
+                                           "PROBE": str(probe)})
+    assert probe.read_text() == "token=unset\n"
 
 
 def test_wrapper_commits_suppression_only_after_accepted_receipt(tmp_path):

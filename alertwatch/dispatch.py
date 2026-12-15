@@ -174,6 +174,34 @@ def rex_may_write(entry: dict, cfg: Config | None = None, now: float | None = No
     return -300 <= age <= cfg.reply_max_age_s
 
 
+_CLAUDE_TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"
+
+
+def claude_token() -> str:
+    """The run's Claude sign-in: the long-lived token from `claude setup-token` (Rex,
+    2026-12-15), so a run does not depend on the interactive login, which expires. From
+    this environment, else read by name from ~/.env (ALERT_WATCH_ENV_FILE overrides the
+    path). '' when there is none: the run then falls back to the stored login. Never logged."""
+    if os.environ.get(_CLAUDE_TOKEN):
+        return os.environ[_CLAUDE_TOKEN]
+    path = Path(os.environ.get("ALERT_WATCH_ENV_FILE") or Path.home() / ".env").expanduser()
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return ""
+    value = ""
+    for line in lines:                    # the last line wins, as when a shell sources the file
+        line = line.strip()
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        if line.startswith(_CLAUDE_TOKEN + "="):
+            value = line.split("=", 1)[1]
+    # The same rule as watchdog/run-watchdog.sh: leading spaces and `export ` allowed; drop a
+    # " # comment", spaces and one pair of quotes. An empty value in the environment counts as
+    # unset, so the file is read.
+    return value.split(" #", 1)[0].strip().strip("\"'")
+
+
 def run_env(cfg: Config, run_id: str = "", rex: bool = False, rex_write: bool = False) -> dict:
     """`rex`: a run on Rex's own message (ALERT_WATCH_REX=1, POLICY.md). `rex_write`:
     his message starts with "do it", so it may approve a database write and
@@ -185,6 +213,9 @@ def run_env(cfg: Config, run_id: str = "", rex: bool = False, rex_write: bool = 
                 "MEETTRACK_DB_READ_ONLY": "1", "ALERT_WATCH_RUN_ID": run_id,
                 "ALERT_WATCH_STATE": str(cfg.state_dir), "ALERT_WATCH_PROJECTS": str(cfg.projects_dir),
                 "PYTHONPATH": ":".join(p for p in (str(HERE.parent), env.get("PYTHONPATH", "")) if p)})
+    token = claude_token()
+    if token:
+        env[_CLAUDE_TOKEN] = token
     if rex:
         env["ALERT_WATCH_REX"] = "1"
         if rex_write:

@@ -40,7 +40,7 @@ chair_max_completion_tokens = 12000
 # When Venice's free credits are out, `council ask/review/compare` run the same panel and
 # chair through the owner's Claude and ChatGPT plans. See docs/council-backup-mode-2026-11-04.md.
 [settings.backup]
-diem_floor      = 0.5   # DIEM under this at the start of a run: use the backup from the start
+diem_floor      = 3     # DIEM under this at the start of a run (or during it): use the backup. 3 since 2026-12-15 (Rex: 7 DIEM a day)
 balance_timeout = 5     # seconds for that check; if it fails the run stays on Venice
 max_concurrent  = 4     # children at once, per run (red-team has 4 seats; measured fine, see the doc)
 

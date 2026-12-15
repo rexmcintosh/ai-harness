@@ -105,7 +105,8 @@ Flags, models, measurements and limits: `docs/council-backup-mode-2026-11-04.md`
     COUNCIL_BACKUP=force   # backup now, whatever the balance; needs no Venice key
     COUNCIL_BACKUP=off     # Venice only, as before; the deliberate way to pay (not for `sweep`)
 
-**When it switches (`auto`).** Before the run, if this key's DIEM is under `diem_floor` (0.5). A key
+**When it switches (`auto`).** Before the run, if this key's DIEM is under `diem_floor` (3 since 2026-12-15, when Rex's
+allowance fell to about 7 DIEM a day; it was 0.5). A key
 with a USD limit gets no error at DIEM 0, it just starts spending, so reacting to errors is not
 enough, and the balance is read again every 30 seconds during the run. During the run, on the first
 HTTP 402: that seat re-runs on the backup, the rest of the run follows, and seats that already
