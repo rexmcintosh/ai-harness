@@ -86,9 +86,11 @@ only; see [MESH-ONLY-LOCKDOWN.md](MESH-ONLY-LOCKDOWN.md)).
     update now.md and the backlog, and start up to 2 worker threads per run (4
     open at most). Sends, calendar changes, merges, public or paid actions wait
     for Rex; money moves never. No Telegram. Since 2026-12-03 a webhook task, "Infra
-    alerts → Chief of Staff" (`scheduled-task:f68755ab-...`), posts alerts from the
-    Cloudflare Worker `bebop-alerts` into the thread; the VM job `bebop-alerts-pull`
-    delivers them (see the services table).
+    alerts → Chief of Staff" (`scheduled-task:f68755ab-...`), takes alerts from the
+    Cloudflare Worker `bebop-alerts`; the VM job `bebop-alerts-pull` delivers them
+    (see the services table). Since 2026-12-16 it runs in its own alerts thread
+    (unbound, fresh session per alert), not this retired HQ thread; it reports to
+    the WorkOS Chief of Staff chat. The HQ morning and evening tasks are disabled.
     MacBook linked 2026-12-03.
     T3 shows the next runs in UTC (08:00Z, 18:00Z), but `fixed_time` tasks run on
     the server's local clock (`Europe/Lisbon`), so they stay at 08:00 and 18:00
