@@ -24,6 +24,15 @@ Clean worktrees and unrelated detached checkouts are skipped.
 
 **Secrets:** none expected.
 
+## Optional T3 report
+
+`session-gc finished-copies` is a separate read-only command for the Monday
+review. It prints local evidence for each candidate and reasons for skips,
+including copies outside the normal layout. It has no apply or notification
+mode. It does not change either existing schedule. The output contains private
+paths and chat IDs. A nonzero exit needs investigation. The [operator notes](../../sessiongc/README.md#monday-review-of-t3-copies)
+cover limits and required live checks before any separately approved action.
+
 ## Success and evidence
 
 Success is a timestamped cron record plus snapshot refs for dirty eligible worktrees, or a fresh report for the weekly sweep. Inspect `~/projects/.session-gc/snapshot.log`, `~/projects/.session-gc/sweep.log`, `~/projects/.session-gc/report.md`, `~/projects/.session-gc/journal.log`, and `refs/wip/*`. The implementation’s invariants in `sessiongc/cli.py` are the relevant safety evidence. Proposed outcome measure: each dirty eligible worktree has a recoverable snapshot before reaping, while scheduled sweeps delete nothing.

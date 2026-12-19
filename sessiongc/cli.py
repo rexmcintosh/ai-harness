@@ -601,6 +601,13 @@ def cmd_restore(args) -> int:
 
 # ----------------------------------------------------------------------------- entry
 
+def cmd_finished_copies(args) -> int:
+    from pathlib import Path
+    from sessiongc.finished import report
+
+    return report(Path(HOME), discover_repos)
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="session-gc", description=__doc__.splitlines()[0])
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -619,6 +626,9 @@ def main(argv=None) -> int:
     sw.add_argument("--notify-strict", action="store_true",
                     help="notify Telegram and return non-zero if delivery fails")
     sw.set_defaults(func=cmd_sweep)
+
+    fc = sub.add_parser("finished-copies", help="list finished T3 worktrees for review only")
+    fc.set_defaults(func=cmd_finished_copies)
 
     rp = sub.add_parser("report", help="print the latest sweep report")
     rp.set_defaults(func=cmd_report)
