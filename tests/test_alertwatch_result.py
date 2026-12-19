@@ -25,6 +25,23 @@ def test_parse_rejects_missing_note_and_bad_types():
     assert parse_result("```json\n{broken\n```") is None
 
 
+def test_rejection_names_the_problem_without_copying_report_text():
+    from alertwatch.result import parse_result_with_reason
+
+    for text, problem in (
+        ("private text", "missing JSON block"),
+        (block({"note": "earlier"}) + "\n```json\n{private text\n```", "invalid JSON"),
+        (block(["private text"]), "object"),
+        (block({"details": "private text"}), "missing note"),
+        (block({"note": ["private text"]}), "note must be text"),
+        (block({"note": "   ", "details": "private text"}), "note was blank"),
+        (block({"note": "ok", "actions": "private text"}), "actions must be a list"),
+    ):
+        parsed, reason = parse_result_with_reason(text)
+        assert parsed is None
+        assert problem in reason and "private text" not in reason
+
+
 def test_parse_defaults_lists_and_cuts_note():
     got = parse_result(block({"note": "n" * 2000}))
     assert len(got["note"]) == 1500

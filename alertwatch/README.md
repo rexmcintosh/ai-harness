@@ -56,6 +56,12 @@ The dispatcher pauses itself after 3 failed runs in a row and says so in Telegra
 Deleting `PAUSED` resumes it: the failures that caused the pause do not count again.
 Capture off for one command: `ALERT_INBOX_DIR=off`.
 
+When a run exits cleanly but its result fails validation, the run record and
+failure note name the problem. A blank note is allowed only for a report with
+quiet verdicts (`not_a_failure` or `same_as_run`) and all other lists empty.
+A confirmed fix and a reply to a direct message both need a note. A run that
+may have acted is never replayed.
+
 ## Rollout
 
 1. **Capture.** Merging this branch turns capture on at once: every job calls

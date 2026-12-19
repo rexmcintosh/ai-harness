@@ -205,9 +205,11 @@ def test_quiet_result_sends_no_note(env, monkeypatch):
     assert sent(env) == []
 
 
-def test_quiet_result_with_a_blank_note_is_ok_and_silent(env, monkeypatch, capsys):
+@pytest.mark.parametrize("verdict", ["not_a_failure", "same_as_run"])
+def test_quiet_result_with_a_blank_note_is_ok_and_silent(env, monkeypatch, capsys, verdict):
     # Run 20261205T183601Z-c22f45 read "sends no note at all" as "leave note blank".
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "ok_quiet")
+    monkeypatch.setenv("FAKE_VERDICT", verdict)
     monkeypatch.setenv("FAKE_NOTE", "blank")
     report(env)
     go(env)
@@ -215,6 +217,22 @@ def test_quiet_result_with_a_blank_note_is_ok_and_silent(env, monkeypatch, capsy
     assert rec["status"] == "ok" and rec["result"]["note"] == ""
     assert sent(env) == []
     assert "left its note blank" in capsys.readouterr().out
+
+
+def test_fixed_with_a_blank_note_explains_the_failure_without_replaying(env, monkeypatch):
+    # A follow-up check may confirm a fix without taking another action.
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "ok_quiet")
+    monkeypatch.setenv("FAKE_VERDICT", "fixed")
+    monkeypatch.setenv("FAKE_NOTE", "blank")
+    report(env)
+    go(env)
+    go(env)
+    (rec,) = runs(env)
+    assert rec["status"] == "failed" and rec["dest"] == "failed"
+    assert "note was blank" in rec["reason"] and "rc=0" in rec["reason"]
+    (note,) = sent(env)
+    assert rec["reason"] in note["text"]
+    assert not list((env["state"] / "inbox").glob("*.json"))
 
 
 def test_crash_with_no_output_is_never_replayed(env, monkeypatch):
@@ -273,7 +291,7 @@ def test_garbage_output_is_failed(env, monkeypatch):
     report(env)
     go(env)
     assert runs(env)[0]["status"] == "failed"
-    assert "no readable result" in runs(env)[0]["reason"]
+    assert "missing JSON block" in runs(env)[0]["reason"]
 
 
 def test_usage_limit_backs_off_and_does_not_count(env, monkeypatch):

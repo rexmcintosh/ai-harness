@@ -20,8 +20,14 @@ _LIMIT_RE = re.compile(r"(?:Claude AI )?usage limit reached"
 
 
 def parse_result(text: str, *, quiet_blank_ok: bool = False) -> dict | None:
-    """The last fenced ```json block of the run's final text, checked. Anything a
-    report quoted earlier in the output is ignored.
+    """Return the checked result, or None for any rejected block."""
+    result, _ = parse_result_with_reason(text, quiet_blank_ok=quiet_blank_ok)
+    return result
+
+
+def parse_result_with_reason(text: str, *, quiet_blank_ok: bool = False) -> tuple[dict | None, str]:
+    """Check the last fenced ```json block. Ignore any earlier quoted reports.
+    On failure return a reason safe to send, with no text from the report or model.
 
     The note must say something. POLICY.md tells every run to fill it. The one
     allowance is for compatibility: with `quiet_blank_ok` on, a quiet run (at least one
@@ -30,28 +36,30 @@ def parse_result(text: str, *, quiet_blank_ok: bool = False) -> dict | None:
     off for a run on Rex's own message, which must answer him."""
     blocks = _BLOCK_RE.findall(text or "")
     if not blocks:
-        return None
+        return None, "missing JSON block"
     try:
         obj = json.loads(blocks[-1])
     except ValueError:
-        return None
+        return None, "invalid JSON in the result block"
     if not isinstance(obj, dict):
-        return None
-    note = obj.get("note")
+        return None, "the result must be a JSON object"
+    if "note" not in obj:
+        return None, "missing note"
+    note = obj["note"]
     if not isinstance(note, str):
-        return None
+        return None, "the note must be text"
     for key in LIST_KEYS:
         obj.setdefault(key, [])
         if not isinstance(obj[key], list):
-            return None
+            return None, f"{key} must be a list"
     if not note.strip():
         if not (quiet_blank_ok and _quiet(obj)):
-            return None
+            return None, "the required note was blank"
         note = ""
     obj["note"] = note[:NOTE_MAX]
     details = obj.get("details")
     obj["details"] = details[:DETAILS_MAX] if isinstance(details, str) else ""
-    return obj
+    return obj, ""
 
 
 def _quiet(obj: dict) -> bool:

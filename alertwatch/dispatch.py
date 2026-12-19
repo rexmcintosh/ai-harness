@@ -22,7 +22,8 @@ from typing import Callable
 
 from alertwatch import asks, handoff, inbox, ledger, notes
 from alertwatch.config import Config, load_config
-from alertwatch.result import login_failed, no_model_call, parse_result, proved_idle, started, usage_limit
+from alertwatch.result import (login_failed, no_model_call, parse_result_with_reason,
+                               proved_idle, started, usage_limit)
 from alertwatch.rules import classify, load_rules
 from backlogrun.cli import DENY_RULES
 
@@ -901,8 +902,8 @@ def _dispatch(cfg: Config, dry_run: bool, now: Callable[[], float]) -> int:
                   session_id=str((data or {}).get("session_id") or ""),
                   leftovers_killed=run.get("leftovers_killed", 0),
                   helper_actions=[a for a in ledger.actions(state) if a.get("run_id") == run_id])
-    parsed = (parse_result(str((data or {}).get("result") or ""), quiet_blank_ok=not rex_looks)
-              if data else None)
+    parsed, rejection = parse_result_with_reason(
+        str((data or {}).get("result") or ""), quiet_blank_ok=not rex_looks)
     clean = data is not None and not run["timed_out"] and run["rc"] == 0 and not data.get("is_error")
     ignored = bool(parsed) and not clean
     if ignored:
@@ -945,6 +946,8 @@ def _dispatch(cfg: Config, dry_run: bool, now: Callable[[], float]) -> int:
             reason = f"exited with rc={run['rc']} and no JSON output"
         else:
             reason = f"no readable result (rc={run['rc']})"
+            if clean:
+                reason += f": {rejection}"
         if ignored:
             reason += "; its result block was ignored because the run did not end cleanly"
         if login:
