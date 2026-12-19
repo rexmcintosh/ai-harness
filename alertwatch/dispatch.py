@@ -213,6 +213,7 @@ def run_env(cfg: Config, run_id: str = "", rex: bool = False, rex_write: bool = 
     env.update({"PATH": ":".join(parts), "ALERT_WATCH_RUN": "1", "ALERT_SOURCE": "alert-watch",
                 "MEETTRACK_DB_READ_ONLY": "1", "ALERT_WATCH_RUN_ID": run_id,
                 "ALERT_WATCH_STATE": str(cfg.state_dir), "ALERT_WATCH_PROJECTS": str(cfg.projects_dir),
+                "ALERT_WATCH_ISSUES_DIR": str(cfg.issues_dir),
                 "PYTHONPATH": ":".join(p for p in (str(HERE.parent), env.get("PYTHONPATH", "")) if p)})
     token = claude_token()
     if token:
@@ -340,6 +341,7 @@ def build_prompt(cfg: Config, entries: list[dict], recent: list[dict], counts: d
         "ENTRIES": reports,
         "REX": rex_text,
         "ASKS": _asks_lines(cfg.state_dir),
+        "HANDOFFS": _safe(handoff.listing(cfg, [str(e["text"])[:REPORT_MAX] for e in entries], limit=20)),
     }
     # One pass: text placed by one fill is never read as another placeholder.
     return re.sub(r"\{\{([A-Z_]+)\}\}", lambda m: fills.get(m.group(1), m.group(0)), template)

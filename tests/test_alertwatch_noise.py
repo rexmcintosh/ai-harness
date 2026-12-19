@@ -321,7 +321,7 @@ def test_a_broken_retry_record_is_logged_and_dropped(env, capsys):
 def test_a_failed_issue_write_is_tried_again_and_never_becomes_an_ask(env, monkeypatch):
     cfg = env["cfg"]
     make_repo(cfg.projects_dir, "ai-harness", "alertwatch/r1-quiet-note", "alertwatch/result.py")
-    cfg.issues_dir.parent.mkdir(parents=True, exist_ok=True)
+    cfg.issues_dir.rmdir()
     cfg.issues_dir.write_text("not a folder")                       # the write fails
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "asks")
     monkeypatch.setenv("FAKE_NEEDS", json.dumps([
@@ -334,6 +334,7 @@ def test_a_failed_issue_write_is_tried_again_and_never_becomes_an_ask(env, monke
     (old,) = asks.add(env["state"], [{"ask": "x", "about": "alert-watch blank note", "step": "Merge it."}],
                       "earlier-run", time.time())
     cfg.issues_dir.unlink()
+    cfg.issues_dir.mkdir()
     go(env)                                                         # the next pass files it
     assert len(issues(cfg)) == 1
     assert asks.get(env["state"], old["id"])["status"] == "handed_off"

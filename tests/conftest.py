@@ -20,6 +20,7 @@ def _isolate_alert_watch(tmp_path, monkeypatch):
     # alert-watch files issues for the Chief of Staff; never in the real folder.
     # load_config reads this from the process environment even when a test passes
     # its own env, so every test is covered.
+    (tmp_path / "cos-issues").mkdir()  # WorkOS owns the inbox. The dispatcher only files issues.
     monkeypatch.setenv("ALERT_WATCH_ISSUES_DIR", str(tmp_path / "cos-issues"))
     # Never the real Claude token: runs read it from these files, which tests fill themselves.
     monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)

@@ -20,7 +20,7 @@ ask_max_age_s = 172800
 quiet_hours = [22, 8]
 # Where a fix only a Claude session can merge (a denied path), and an ask that
 # closed with no answer, are filed for the Chief of Staff (one file per topic).
-issues_dir = "~/projects/hq/chief-of-staff/issues"
+issues_dir = "~/projects/workos/00-brain/roles/chief-of-staff/issues"
 # "diagnose": the run reads and explains only. "act": allowed live steps and merges.
 # "act" since 2026-11-27: Rex's go, the dated section in ~/.claude/CLAUDE.md, and his
 # acceptance of both open gates (no read-only database key, no OS sandbox).

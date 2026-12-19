@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Mapping
 
 DEFAULT_PATH = Path(__file__).with_name("config.toml")
+DEFAULT_ISSUES_DIR = Path("~/projects/workos/00-brain/roles/chief-of-staff/issues")
 MODES = ("diagnose", "act")
 
 
@@ -51,7 +52,7 @@ class Config:
     ask_remind_first_s: int = 7200
     ask_max_age_s: int = 172800
     quiet_hours: tuple[int, int] = (22, 8)
-    issues_dir: Path = Path.home() / "projects" / "hq" / "chief-of-staff" / "issues"
+    issues_dir: Path = DEFAULT_ISSUES_DIR.expanduser()
 
 
 def load_config(path: Path | None = None, env: Mapping[str, str] | None = None) -> Config:
@@ -105,9 +106,7 @@ def _issues_dir(raw: dict, env: Mapping[str, str]) -> Path:
     given = env.get("ALERT_WATCH_ISSUES_DIR") or os.environ.get("ALERT_WATCH_ISSUES_DIR")
     if given:
         return Path(given).expanduser()
-    if raw.get("issues_dir"):
-        return Path(str(raw["issues_dir"])).expanduser()
-    return Path.home() / "projects" / "hq" / "chief-of-staff" / "issues"
+    return Path(raw.get("issues_dir") or DEFAULT_ISSUES_DIR).expanduser()
 
 
 def _quiet_hours(raw) -> tuple[int, int]:

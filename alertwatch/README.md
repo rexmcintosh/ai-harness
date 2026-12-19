@@ -145,7 +145,51 @@ so a replay or a later run updates the same file), sends Rex one line the first
 time ("Sent to the Chief of Staff for a session: ..."), and closes open asks on
 that topic as `handed_off`. A file that cannot be written is kept in
 `state.json` (`unfiled_handoffs`) and tried again each pass. The folder is never
-committed from here: the Chief of Staff commits it.
+committed from here.
+
+The prompt lists up to 20 open fixes from the WorkOS issues folder. It puts
+topics mentioned in the reports first, then sorts by file name, newest first.
+It includes the topic, repository, latest branch and commit, issue path and run
+reference. `python3 -m alertwatch.handoff` shows the full list. Both reads skip
+archived, done and shelved issues and expired asks with no fix. Neither read
+creates files or follows issue symlinks. Only single-link regular files up to
+256 KiB are read. A missing folder, damaged record or unreadable file flags
+the list as incomplete and shows the affected paths. A note without an
+alert-watch filename or key can use a different text encoding. A file too
+large to check for a key still blocks filing. WorkOS owns the folder.
+The dispatcher checks the key in top-level Markdown files even after a
+rename. It queues filings for retry if the open inbox scan failed. Restore
+the folder or repair the named paths to resume filing on the next pass.
+Links to earlier issues in `decided/` are best effort. A missing or unreadable
+archive never decides whether a fix is open.
+
+An unchanged repeat reuses the handoff even after the 24-hour run history
+expires. The session checks the full list and branch before starting work.
+Only the existing filing code appends updates. It leaves human edits in place
+and retries if the file changed during the scan. It preserves the original key
+when a unique topic in the same repository differs in case, spacing,
+punctuation or a phrase like “fix for the”. A shared branch alone is
+insufficient to combine different topics. If only one of two matching fixes
+names the repository, filing waits for the missing information. An exact
+match and a second equivalent topic in the same repository are ambiguous.
+The dispatcher waits until only one open match remains.
+
+The Linux dispatcher creates a new issue with an unnamed temporary file
+(`O_TMPFILE`) and gives it one name through `/proc/self/fd` after writing.
+If the filesystem lacks this support, the handoff stays queued.
+The dispatcher checks again just before publication and reuses a matching
+issue that appeared during preparation. It checks again after publication.
+If an editor publishes a second name at the same instant, both files stay
+intact and the filing stays queued. Closing one duplicate lets the next
+pass resolve the handoff.
+
+An editor can take an exclusive `flock` on an issue to pause updates to it.
+The dispatcher takes this lock for an append, then checks the saved contents
+and file identity before it reports success. Other editors can still save
+after that check. Keep the key and the update comments when editing. Only
+complete updates count. A retry finishes a partial append if the bytes match,
+even on another day. A different update to that issue waits for the retry.
+An interrupted update shows as `update_pending` with the last complete fix.
 
 A watchdog page whose every issue is the `alertwatch` check is not looked at
 (rule `watchdog-about-alert-watch` in `alertwatch/rules.py`): a run cannot fix

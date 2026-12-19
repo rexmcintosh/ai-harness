@@ -148,6 +148,14 @@ only; see [MESH-ONLY-LOCKDOWN.md](MESH-ONLY-LOCKDOWN.md)).
 - **zswap** on since 2026-11-27 (compressed swap cache, zstd, zsmalloc, 20% pool):
   `zswap-settings.service`, files in [setup/zswap](../setup/zswap/README.md).
 
+## Alert handoffs
+
+The Chief of Staff issues folder moved on 2026-12-11 to
+`~/projects/workos/00-brain/roles/chief-of-staff/issues/`. The older HQ path in
+the Telegram row is a symlink. The alert-watch dispatcher uses the WorkOS path
+directly. It reads open fixes for each prompt and keeps the existing issue
+writer for handoffs and expired asks.
+
 ## Backups
 
 - `restic-offsite` ([offsite-backup](../offsite-backup/README.md)): daily 03:30 to
