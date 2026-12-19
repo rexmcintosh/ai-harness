@@ -141,10 +141,41 @@ verified snapshot and probe across failed later runs. No notification channel is
 use these checks to verify health. Repository structure and a recovery-probe
 restore are tested on each run; this does not read every stored data pack.
 Run periodic `restic check --read-data` when a full integrity audit is needed.
-The private config permits `sqlite_timeout` (seconds per DB, default 600),
-`restic_timeout` (seconds per command, default 36000) and `run_timeout` (seconds
-for all restic commands in one backup run, default 39600). Keep `run_timeout`
-below the service `TimeoutStartSec`; raise both together if needed.
+
+The private config accepts three time limits in seconds. `run_timeout` defaults
+to 39600 for the run, including discovery, copying and verification. Keep it
+below the service's 12-hour `TimeoutStartSec` to leave time to record a failure.
+`restic_timeout` defaults to 36000 per command. `sqlite_timeout` defaults to
+600 per database, including its integrity check. The earlier deadline wins.
+
+The scanner checks the clock at each directory entry and before sizing each
+database and write-ahead log. These checks cannot interrupt a stalled filesystem
+call. The service's 12-hour `TimeoutStartSec` is the external limit. Even a
+stop signal can be delayed until an uninterruptible kernel operation returns.
+The runner checks each closed copy in a separate process with SQLite's
+`query_only` mode. If time runs out, it stops the check, records a failure at
+the SQLite stage and skips upload and retention.
+
+Status reports `database_count` for staged copies and `skipped_database_count`
+for databases that disappeared before copying. A missing copy stops the run at
+the SQLite stage, even after a permanent deletion. The runner cannot tell if a
+path will return during upload. It uploads nothing, keeps the previous verified
+record and skips retention. The next run discovers the current databases afresh.
+
+The runner trusts the home directory set by its service environment. The
+configured home must match that absolute path. State must be exactly
+`~/.local/state/restic-offsite` with `~` expanded. The home, state and SQLite
+staging paths cannot use symbolic links. Before upgrading a redirected
+installation, preserve the current state and restore the standard directory
+layout while the backup is idle. The Linux runner uses `/proc/self/fd` to
+keep cleanup in the state directory it locked, even if the directory moves.
+The runner also locks `restic-offsite.lock` in the user's private runtime
+directory (`$XDG_RUNTIME_DIR`, default `/run/user/<uid>`). Use the same directory
+for the service and command line. It must exist, belong to the runner and deny
+access to other users. This lock survives replacement of the state tree. It
+releases on exit. Leave the file in place.
+Run database staging before any other threads open files. The runner identifies
+the read-only SQLite handle by checking which file the connection opened.
 
 If a partial snapshot exists, diagnose unreadable/changing files and rerun.
 Never bypass the failed-backup check or remove a repository lock while a backup
@@ -158,9 +189,21 @@ that record.
 
 ## Recover on a replacement VM
 
-Install restic and this runner; configure it from Bitwarden against the **same**
-repository. Do not run `init` on an existing repository. Restore into an empty
-scratch directory first:
+Install restic and this runner and configure it from Bitwarden against the **same**
+repository. Do not run `init` on an existing repository.
+
+Use the `snapshot_id` from the last verified `last-success.json` record
+(`verified` must be true). An upload can fail verification after restic has
+saved the snapshot. The raw `restic` command will still select it as `latest`.
+On the original machine, `restic-offsite verify` checks the recorded good
+snapshot even after a later failure.
+
+If the local record is lost, a later snapshot may contain
+`.local/state/restic-offsite/last-success.json` from a **previous** run.
+Check that the recorded ID still exists and that its recovery probe matches
+the record. If there is no verified record, treat every candidate as unverified.
+Check the manifest, database copies and recovered files in an empty scratch
+directory before using them. Always restore by explicit ID.
 
 ```sh
 ~/.local/bin/restic-offsite restic snapshots --tag bebop-offsite
@@ -299,9 +342,9 @@ and a passed recovery check. Review then found two reliability gaps, now fixed:
 - One run budget, `run_timeout` (default 39600 seconds, 11 hours), caps every
   restic command in a backup run, so a slow late stage times out and is
   recorded before the service's 12-hour `TimeoutStartSec` would stop it.
-- A database deleted between discovery and copying is skipped, not a failure.
-  Every discovered database path and its companions stay excluded, so a file
-  recreated before the upload is not stored raw.
+- Every discovered database and its journals stay excluded from raw uploads.
+  The current runner requires a staged copy of each discovered database before
+  upload, as described in [Check and repair](#check-and-repair).
 - The configuration directory and file must be owned by the running user and
   have no group or other permissions (for example 700 and 600).
 - Each run removes `verify-cache-*` directories left by a killed run, and

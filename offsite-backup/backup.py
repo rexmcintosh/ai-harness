@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Encrypted home backups with online SQLite copies and fail-closed retention."""
 import argparse
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
+import errno
 import fcntl
 import getpass
 import json
@@ -30,6 +31,7 @@ STDERR_TAIL = 32768
 STDOUT_LIMIT = 1024 * 1024
 TERMINAL = ('ok', 'failed', 'interrupted')
 DISK_RESERVE = 512 * 1024 * 1024
+STATE_RELATIVE = Path('.local/state/restic-offsite')
 
 
 class Terminated(RuntimeError):
@@ -63,12 +65,79 @@ def atomic_json(path, value):
         tmp.unlink(missing_ok=True)
 
 
+def _layout():
+    home = Path.home()
+    state = home / STATE_RELATIVE
+    if (not home.is_absolute() or home == home.parent or not home.is_dir()
+            or home.resolve(strict=True) != home or state.resolve() != state):
+        raise ValueError('Unsafe backup paths: expected a real runner home and state directory')
+    return home, state
+
+
+def backup_paths(config):
+    """Only configure()'s exact layout is safe for recursive scratch cleanup."""
+    home, state = _layout()
+    if config.get('home') != str(home) or config.get('state') != str(state):
+        raise ValueError('Unsafe backup paths: configured home or backup state directory differs')
+    return home, state
+
+
+def _check_state(state, locked):
+    if locked.resolve(strict=True) != state or not locked.samefile(state):
+        raise OSError('Backup state directory changed during the run')
+
+
+@contextmanager
+def _runtime_lock():
+    """Keep a private lock outside the state tree, even if a parent of state moves."""
+    uid = os.geteuid()
+    runtime = Path(os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{uid}')
+    if not runtime.is_absolute() or runtime.resolve(strict=True) != runtime:
+        raise ValueError('Expected a real, absolute runtime directory')
+    with ExitStack() as stack:
+        directory = os.open(runtime, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(os.close, directory)
+        info = os.fstat(directory)
+        if info.st_uid != uid or info.st_mode & 0o077:
+            raise ValueError('Expected a private runtime directory owned by the runner')
+        # Leave the name in place. Closing the descriptor releases the lock.
+        fd = os.open('restic-offsite.lock', os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+                     0o600, dir_fd=directory)
+        stack.callback(os.close, fd)
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or info.st_uid != uid or info.st_mode & 0o077):
+            raise ValueError('Expected a private, regular runtime lock file')
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+@contextmanager
+def _directory_lock(state):
+    with _runtime_lock():
+        state.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield fd
+        finally:
+            os.close(fd)
+
+
 @contextmanager
 def run_lock(state):
-    state.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with (state / 'run.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
+    """Keep local writes and cleanup on the directory we locked even if it moves."""
+    with _directory_lock(state) as fd:
+        locked = Path('/proc/self/fd') / str(fd)
+        _check_state(state, locked)
+        # Keep the file lock for compatibility with older runs.
+        lock_fd = os.open('run.lock', os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+                          0o600, dir_fd=fd)
+        with os.fdopen(lock_fd, 'a') as lock:
+            if not stat.S_ISREG(os.fstat(lock_fd).st_mode):
+                raise ValueError('Unsafe backup paths: expected a regular lock file')
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield locked
 
 
 
@@ -132,7 +201,8 @@ def restic(config, args, capture=False):
         if config.get(field):
             detail = detail.replace(config[field], '[redacted]')
     try:
-        atomic_json(Path(config['state']) / 'last-error.json', {
+        _, state = backup_paths(config)
+        atomic_json(state / 'last-error.json', {
             'operation': args[0] if args else 'unknown', 'exit_code': returncode,
             'stderr': detail[-STDERR_TAIL:], 'stderr_truncated': bool(start),
             'at': datetime.now(timezone.utc).isoformat()})
@@ -144,75 +214,212 @@ def restic(config, args, capture=False):
 
 
 
-def snapshot_databases(home, stage, timeout=600, discovered=None, run_deadline=None):
-    """Inspect regular files; SQLite backup API includes committed WAL transactions."""
-    databases = []
-    def walk_error(error):
-        if not isinstance(error, FileNotFoundError):
-            raise error
-    def check_run_budget():
-        if run_deadline is not None and time.monotonic() > run_deadline:
-            raise TimeoutError('Backup run budget exhausted during database copies')
-    for base, dirs, files in os.walk(home, onerror=walk_error):
-        check_run_budget()
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and d != '.git'
-                   and not (Path(base) / d).is_symlink()
-                   and Path(base) / d not in (stage, home / '.codex/recovery-backups', home / 'migration-archive')
-                   and Path(base) / d not in {home / relative for relative in EXCLUDED_RELATIVE}]
-        for name in files:
-            path = Path(base) / name
-            if path.is_symlink() or not path.is_file():
+def _open_directory(root, relative):
+    """Reopen each component without following links or retaining a descriptor per level."""
+    fd = os.dup(root)
+    try:
+        for part in relative.parts:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _database_info(directory, name):
+    # A regular entry can be replaced by a link or FIFO after enumeration.
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    except OSError as error:
+        if error.errno in (errno.ENOENT, errno.ELOOP):
+            return None
+        raise
+    try:
+        info = os.fstat(fd)
+        if stat.S_ISREG(info.st_mode) and os.read(fd, 16) == b'SQLite format 3\x00':
+            return info
+    finally:
+        os.close(fd)
+
+
+def _readonly_files():
+    """SQLite exposes the filename but no fileno(). Find possible read-only handles."""
+    files = set()
+    for entry in os.listdir('/proc/self/fd'):
+        try:
+            info = os.fstat(int(entry))
+            flags = fcntl.fcntl(int(entry), fcntl.F_GETFL)
+        except OSError as error:
+            if error.errno == errno.EBADF:  # listdir's own descriptor has closed
+                continue
+            raise
+        if stat.S_ISREG(info.st_mode) and not flags & os.O_PATH and flags & os.O_ACCMODE == os.O_RDONLY:
+            files.add((int(entry), info.st_dev, info.st_ino))
+    return files
+
+
+@contextmanager
+def _open_source(source, discovered):
+    """Pin the discovered inode and keep SQLite's real path for WAL lookup."""
+    try:
+        fd = os.open(source, os.O_PATH | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        yield None
+        return
+    try:
+        pinned = Path('/proc/self/fd') / str(fd)
+        if not os.path.samestat(discovered, os.fstat(fd)) or pinned.resolve(strict=True) != source:
+            raise RuntimeError('Database path changed after discovery')
+        before = _readonly_files()
+        expected = (discovered.st_dev, discovered.st_ino)
+        cached = sum((dev, ino) == expected for _, dev, ino in before)
+        with ExitStack() as connections:
+            # Staging is single-threaded. SQLite can reuse a descriptor held
+            # for a local WAL writer. Hold reused connections without querying
+            # them until we can identify one fresh descriptor for this open.
+            for _ in range(cached + 1):
+                try:
+                    # backup() retries busy pages via progress(). Do not wait inside SQLite.
+                    db = sqlite3.connect(pinned.as_uri() + '?mode=ro', uri=True, timeout=0)
+                except sqlite3.OperationalError:
+                    if not source.exists():
+                        yield None
+                        return
+                    raise
+                connections.callback(db.close)
+                added = _readonly_files() - before
+                if added:
+                    break
+            if len(added) != 1 or next(iter(added))[1:] != expected:
+                raise RuntimeError('Database path changed while opening')
+            # SQLite resolves procfs paths. A rename during open can change
+            # the database name and hence which WAL SQLite would consult.
+            opened = db.execute('PRAGMA database_list').fetchone()[2]
+            if opened != str(source) or not os.path.samestat(discovered, source.lstat()):
+                raise RuntimeError('Database path changed while opening')
+            yield db
+    finally:
+        os.close(fd)
+
+
+def _databases(home, stage, check_budget):
+    """Check time during enumeration too. os.walk builds a whole directory before yielding."""
+    excluded = {home / relative for relative in EXCLUDED_RELATIVE}
+    excluded.update((stage.resolve(), home / '.codex/recovery-backups', home / 'migration-archive'))
+    pending = [Path()]
+    root = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        while pending:
+            check_budget()
+            parent = pending.pop()
+            try:
+                directory = _open_directory(root, parent)
+            except (FileNotFoundError, NotADirectoryError):
                 continue
             try:
-                with path.open('rb') as file:
-                    if file.read(16) == b'SQLite format 3\x00':
-                        databases.append(path)
-                        if discovered is not None:
-                            discovered.append(path.relative_to(home))
-            except FileNotFoundError:
-                # A removed transient file contains nothing that can still be backed up.
-                continue
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        check_budget()
+                        relative = parent / entry.name
+                        if entry.is_dir(follow_symlinks=False):
+                            if entry.name not in SKIP_DIRS and entry.name != '.git' and home / relative not in excluded:
+                                pending.append(relative)
+                        elif entry.is_file(follow_symlinks=False):
+                            info = _database_info(directory, entry.name)
+                            if info is not None:
+                                yield home / relative, info
+            finally:
+                os.close(directory)
+    finally:
+        os.close(root)
+
+
+# A SQLite progress callback cannot run while the engine waits for a lock.
+# Check the closed copy in an isolated interpreter the parent can stop.
+# Query-only keeps SQL read-only while letting SQLite remove empty WAL sidecars
+# when it closes the private copy. A mode=ro connection leaves them in staging.
+_QUICK_CHECK = """\
+import sqlite3, sys
+from contextlib import closing
+with closing(sqlite3.connect(sys.argv[1], uri=True)) as db:
+    db.execute('PRAGMA query_only=ON')
+    if db.execute('PRAGMA quick_check').fetchone() != ('ok',):
+        sys.exit(1)
+"""
+
+
+def _check_copy(target, deadline, run_deadline):
+    run_first = run_deadline is not None and run_deadline <= deadline
+    limit = run_deadline if run_first else deadline
+    message = ('Backup run budget exhausted during database integrity check' if run_first
+               else 'Database integrity check timed out')
+    uri = target.resolve(strict=True).as_uri() + '?mode=rw'
+    command = [sys.executable, '-I', '-B', '-S', '-c', _QUICK_CHECK, uri]
+    remaining = limit - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError(message)
+    try:
+        result = subprocess.run(command, timeout=remaining, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired as error:
+        raise TimeoutError(message) from error
+    if time.monotonic() >= limit:
+        raise TimeoutError(message)
+    if result.returncode:
+        raise RuntimeError('Database copy failed integrity check')
+
+
+def snapshot_databases(home, stage, timeout=600, discovered=None, run_deadline=None):
+    """Include committed WAL transactions. Run before starting any I/O threads.
+
+    Identifying SQLite's file descriptor requires exclusive access to this
+    process's regular file opens. Other processes can keep using the database.
+    """
+    databases = []
+    def check_run_budget():
+        if run_deadline is not None and time.monotonic() >= run_deadline:
+            raise TimeoutError('Backup run budget exhausted during database copies')
+    for path, info in _databases(home, stage, check_run_budget):
+        databases.append((path, info))
+        if discovered is not None:
+            discovered.append(path.relative_to(home))
     # Keep space for the OS and for DB growth during online backup.
     def size(path):
+        check_run_budget()
         try:
             return path.stat().st_size
         except FileNotFoundError:
             return 0
-    required = sum(size(p) + size(Path(str(p) + '-wal')) for p in databases)
+    required = sum(size(p) + size(Path(str(p) + '-wal')) for p, _ in databases)
+    check_run_budget()
     if shutil.disk_usage(home).free < required * 2 + DISK_RESERVE:
         raise RuntimeError('Insufficient disk space for consistent database copies')
     stage.mkdir(parents=True, mode=0o700)
     manifest = []
-    for source in databases:
+    for source, info in databases:
+        check_run_budget()
         if shutil.disk_usage(stage).free < DISK_RESERVE:
             raise RuntimeError('Disk space fell below the reserve during database copies')
-        if not source.exists():
-            # Deleted since discovery: nothing left to copy, and it is not excluded raw.
-            continue
         relative = source.relative_to(home)
         target = stage / relative
         target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         check_run_budget()
         deadline = time.monotonic() + timeout
         def progress(status, remaining, total):
-            if time.monotonic() > deadline:
+            if time.monotonic() >= deadline:
                 raise TimeoutError('Database snapshot timed out')
             check_run_budget()
             # Databases can grow after the estimate; stop while the reserve still remains.
             if shutil.disk_usage(stage).free < DISK_RESERVE:
                 raise RuntimeError('Disk space fell below the reserve during database copies')
-        try:
-            source_db = sqlite3.connect(source.as_uri() + '?mode=ro', uri=True, timeout=30)
-        except sqlite3.OperationalError:
-            if not source.exists():
-                # Deleted after the existence check; still nothing left to copy.
+        with _open_source(source, info) as src:
+            if src is None:  # The caller counts missing copies before allowing an upload.
                 continue
-            raise
-        with closing(source_db) as src:
             with closing(sqlite3.connect(target)) as dst:
-                src.backup(dst, pages=256, progress=progress)
-                if dst.execute('PRAGMA quick_check').fetchone() != ('ok',):
-                    raise RuntimeError('Database copy failed integrity check')
+                src.backup(dst, pages=256, progress=progress, sleep=0.05)
+        _check_copy(target, deadline, run_deadline)
         target.chmod(0o600)
         manifest.append(str(relative))
     check_run_budget()
@@ -239,9 +446,10 @@ def clear_stale_locks(config):
 def run_backup(config):
     # One budget for the whole run, below the service's TimeoutStartSec of 12 hours.
     config = dict(config, _deadline=time.monotonic() + config.get('run_timeout', 11 * 60 * 60))
-    home, state = Path(config['home']), Path(config['state'])
-    state.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with run_lock(state):
+    home, configured_state = backup_paths(config)
+    if (configured_state / 'sqlite').is_symlink():
+        raise ValueError('Unsafe backup paths: database staging must not be a symlink')
+    with run_lock(configured_state) as state:
         stage = state / 'sqlite'
         status = {'status': 'running', 'stage': 'sqlite', 'verified': False,
                   'started_at': datetime.now(timezone.utc).isoformat()}
@@ -259,6 +467,7 @@ def run_backup(config):
         atomic_json(state / 'status.json', status)
         try:
             clear_stale_locks(config)
+            _check_state(configured_state, state)
             # Only this runner owns this exact staging directory and its verify caches.
             if stage.exists():
                 shutil.rmtree(stage)
@@ -274,8 +483,17 @@ def run_backup(config):
             discovered = []
             manifest = snapshot_databases(home, stage, timeout=config.get('sqlite_timeout', 600),
                                           discovered=discovered, run_deadline=config['_deadline'])
+            _check_state(configured_state, state)
+            copied = set(manifest)
+            missing = sum(str(relative) not in copied for relative in discovered)
+            status.update(database_count=len(manifest), skipped_database_count=missing)
+            # A skipped path could return and disappear again during the upload.
+            if missing:
+                raise RuntimeError('A discovered database disappeared before copying. Retry the backup.')
             probe = secrets.token_hex(32)
             (stage / 'recovery-probe.txt').write_text(probe)
+            # The child reads the staged files via the validated home, never
+            # through the parent process's private directory descriptor.
             # --quiet keeps JSON output to the final summary; status lines would
             # otherwise accumulate in memory for the whole multi-hour upload.
             args = ['backup', str(home), '--host', config['host'], '--tag', 'bebop-offsite',
@@ -292,7 +510,7 @@ def run_backup(config):
             for relative in EXCLUDED_RELATIVE:
                 args += ['--exclude', str(home / relative)]
             # A verify cache left by a killed run is scratch metadata, not data to keep.
-            escaped_state = ''.join('\\' + c if c in '\\*?[]' else c for c in str(state))
+            escaped_state = ''.join('\\' + c if c in '\\*?[]' else c for c in str(configured_state))
             args += ['--exclude', escaped_state + '/verify-cache-*']
             status['stage'] = 'backup'
             atomic_json(state / 'status.json', status)
@@ -301,10 +519,10 @@ def run_backup(config):
             summary = next(e for e in events if e.get('message_type') == 'summary')
             # The run stays "running" until cleanup; only last-success records a verified snapshot.
             status.update(snapshot_id=summary['snapshot_id'], probe=probe,
-                          database_count=len(manifest), stage='verification',
                           uploaded_at=datetime.now(timezone.utc).isoformat())
+            status['stage'] = 'verification'
             atomic_json(state / 'status.json', status)
-            verified = _verify_locked(config, dict(status))
+            verified = _verify_locked(config, state, dict(status))
             atomic_json(state / 'last-success.json', verified)
             status.update(verified=True, verified_at=verified['verified_at'], stage='retention')
             atomic_json(state / 'status.json', status)
@@ -314,6 +532,7 @@ def run_backup(config):
             if datetime.now(ZoneInfo('Europe/Lisbon')).weekday() == 6:
                 retention += ['--prune']
             restic(config, retention)
+            _check_state(configured_state, state)
             # Report success only after this run's staging is gone.
             status['stage'] = 'cleanup'
             atomic_json(state / 'status.json', status)
@@ -341,14 +560,14 @@ def run_backup(config):
 
 
 def verify(config):
-    state = Path(config['state'])
-    with run_lock(state):
+    _, configured_state = backup_paths(config)
+    with run_lock(configured_state) as state:
         try:
             current = json.loads((state / 'status.json').read_text()).get('status')
         except (OSError, ValueError, AttributeError):
             current = None
         if current == 'ok':
-            return _verify_locked(config)
+            return _verify_locked(config, state)
         # A later failed run does not erase an earlier verified snapshot; check that one
         # without overwriting the failed current state.
         try:
@@ -357,15 +576,16 @@ def verify(config):
             last = None
         if not isinstance(last, dict) or not last.get('verified'):
             raise RuntimeError('No complete backup available to verify')
-        verified = _verify_locked(config, dict(last))
+        verified = _verify_locked(config, state, dict(last))
         atomic_json(state / 'last-success.json', verified)
         print(f"Latest run is {current or 'unknown'}; verified last successful snapshot "
               f"{verified['snapshot_id'][:8]}.", flush=True)
         return verified
 
 
-def _verify_locked(config, status=None):
-    state = Path(config['state'])
+def _verify_locked(config, state, status=None):
+    configured_state = Path(config['state'])
+    _check_state(configured_state, state)
     in_run = status is not None
     if not in_run:
         status = json.loads((state / 'status.json').read_text())
@@ -375,9 +595,13 @@ def _verify_locked(config, status=None):
     # A fresh, temporary cache avoids fetching the same remote metadata pack
     # for every tree. It never carries previously cached data into the check.
     with tempfile.TemporaryDirectory(prefix='verify-cache-', dir=state) as cache:
-        restic(config, ['check', '--no-cache=false', '--cache-dir', cache, '--with-cache'])
-    probe_path = str(state / 'sqlite/recovery-probe.txt')
+        # Child processes need the real path. Only this process holds the directory fd.
+        cache_path = str(configured_state / Path(cache).name)
+        restic(config, ['check', '--no-cache=false', '--cache-dir', cache_path, '--with-cache'])
+    _check_state(configured_state, state)
+    probe_path = str(configured_state / 'sqlite/recovery-probe.txt')
     actual = restic(config, ['dump', status['snapshot_id'], probe_path], capture=True).stdout.decode()
+    _check_state(configured_state, state)
     if actual != status['probe']:
         raise RuntimeError('Restored recovery probe does not match')
     status.update(status='ok', verified=True, verified_at=datetime.now(timezone.utc).isoformat())
@@ -387,28 +611,35 @@ def _verify_locked(config, status=None):
 
 
 def show_status(config):
-    state = Path(config['state'])
-    try:
-        status = json.loads((state / 'status.json').read_text())
-        if not isinstance(status, dict):
+    _, state = backup_paths(config)
+    def read(directory):
+        value = json.loads((directory / 'status.json').read_text())
+        if not isinstance(value, dict):
             raise ValueError('status is not an object')
+        return value
+
+    try:
+        status = read(state)
+        if status.get('status') not in TERMINAL:
+            try:
+                with run_lock(state) as locked:
+                    # The run may have completed between the first read and the lock.
+                    status = read(locked)
+                    if status.get('status') not in TERMINAL:
+                        status.update(status='interrupted', note='Run stopped without a result; check the journal.',
+                                      interrupted_detected_at=datetime.now(timezone.utc).isoformat())
+                        atomic_json(locked / 'status.json', status)
+            except BlockingIOError:
+                pass
     except (OSError, ValueError) as error:
         print(json.dumps({'status': 'unknown', 'note': f'Status file unreadable ({type(error).__name__}); '
                           'check the journal and last-success.json.'}, indent=2))
         return
-    if status.get('status') not in TERMINAL:
-        try:
-            with run_lock(state):
-                # Nothing holds the lock, so the run was killed before it could record a result.
-                status.update(status='interrupted', note='Run stopped without a result; check the journal.',
-                              interrupted_detected_at=datetime.now(timezone.utc).isoformat())
-                atomic_json(state / 'status.json', status)
-        except BlockingIOError:
-            pass
     print(json.dumps(status, indent=2))
 
 
 def configure():
+    home, state = _layout()
     restic_binary = shutil.which('restic')
     if not restic_binary:
         raise RuntimeError('Install restic before configuring the backup')
@@ -430,8 +661,8 @@ def configure():
         raise ValueError('Keys must be present; passwords must match and contain at least 20 characters')
     CONFIG.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     CONFIG.parent.chmod(0o700)
-    atomic_json(CONFIG, {'home': str(Path.home()),
-                        'state': str(Path.home() / '.local/state/restic-offsite'),
+    atomic_json(CONFIG, {'home': str(home),
+                        'state': str(state),
                         'machine_id': Path('/etc/machine-id').read_text().strip(),
                         'host': socket.gethostname() + '-' + Path('/etc/machine-id').read_text().strip()[:12],
                         'restic': restic_binary,
@@ -449,6 +680,7 @@ def load_config():
     config = json.loads(CONFIG.read_text())
     if config['machine_id'] != Path('/etc/machine-id').read_text().strip():
         raise RuntimeError('Configuration belongs to another machine; configure this machine separately')
+    backup_paths(config)
     return config
 
 
