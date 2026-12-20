@@ -148,6 +148,19 @@ only; see [MESH-ONLY-LOCKDOWN.md](MESH-ONLY-LOCKDOWN.md)).
 - **zswap** on since 2026-11-27 (compressed swap cache, zstd, zsmalloc, 20% pool):
   `zswap-settings.service`, files in [setup/zswap](../setup/zswap/README.md).
 
+## VM disk space
+
+Checked 2026-12-19. The persistent system journal uses a 256 MiB limit in
+`/etc/systemd/journald.conf.d/60-bebop-size.conf`. The WorkOS disk runner
+accepts `status 0` for current build room. Subtract any manual allowances
+separately. For trusted foreground npm tests, `--reuse-npm` can expose matching
+libraries read-only with private caches. It keeps the clean install allowance
+and falls back to a private install when verification fails before launch.
+
+The optional [T3 copy report](../sessiongc/README.md#monday-review-of-t3-copies)
+is separate from the Monday branch sweep. It prints a list for review only.
+This change does not schedule it.
+
 ## Alert handoffs
 
 The Chief of Staff issues folder moved on 2026-12-11 to
