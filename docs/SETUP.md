@@ -159,7 +159,9 @@ and falls back to a private install when verification fails before launch.
 
 The optional [T3 copy report](../sessiongc/README.md#monday-review-of-t3-copies)
 is separate from the Monday branch sweep. It prints a list for review only.
-This change does not schedule it.
+A user cron line runs it on Mondays at 07:45 inside the session-gc block and
+overwrites `~/.local/state/session-gc/finished-copies-latest.txt` (private, 0700
+folder). It deletes nothing.
 
 ## Alert handoffs
 
