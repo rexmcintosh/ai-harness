@@ -15,7 +15,9 @@ in each snapshot, with a `manifest.json` list. Frozen `.codex/recovery-backups`
 and `migration-archive` are included directly and are not duplicated into staging.
 
 Excludes `node_modules`, `.venv`, `venv`, `__pycache__`, `.cache`, `.npm`, `.rustup`,
-`.local/share/pipx/venvs`, `.cargo/registry`, and the runner's own machine-bound
+`.local/share/pipx/venvs`, `.cargo/registry`, `projects/ultimate-portugal/dist` (build
+output that a deploy replaces while the backup reads it; rebuild it with `npm run
+build`), and the runner's own machine-bound
 `.config/restic-offsite` credentials, which live in the Bitwarden recovery record. Check these exclusions before
 placing unique files inside those directories. Backups preserve links but do not
 follow them. Data outside `/home/dev`, remote Supabase/Postgres databases, macOS

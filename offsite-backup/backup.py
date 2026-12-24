@@ -25,7 +25,10 @@ import socket
 
 SKIP_DIRS = {'node_modules', '.venv', 'venv', '__pycache__', '.cache', '.npm', '.rustup'}
 # The runner's own credentials are machine-bound and kept in the recovery record instead.
-EXCLUDED_RELATIVE = ('.local/share/pipx/venvs', '.cargo/registry', '.config/restic-offsite')
+# ultimate-portugal/dist is build output: a site build replaces it during the backup and
+# made the run fail (2026-12-11). Rebuild it with `npm run build`. Rex, 2026-12-24.
+EXCLUDED_RELATIVE = ('.local/share/pipx/venvs', '.cargo/registry', '.config/restic-offsite',
+                     'projects/ultimate-portugal/dist')
 CONFIG = Path.home() / '.config/restic-offsite/config.json'
 STDERR_TAIL = 32768
 STDOUT_LIMIT = 1024 * 1024

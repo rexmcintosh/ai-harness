@@ -498,6 +498,9 @@ assert backup.snapshot_databases(home, home / 'stage') == []
         for name, data in {'.env': 'private setting', 'projects/app/.git/unpushed': 'local commit',
                            'projects/app/node_modules/lib/index.js': 'rebuild me',
                            'projects/app/asset.png': 'valuable image',
+                           'projects/ultimate-portugal/dist/index.html': 'rebuild me',
+                           'projects/ultimate-portugal/src/page.md': 'site source',
+                           'projects/app/dist/kept.html': 'another project keeps its build',
                            '.config/restic-offsite/config.json': 'machine-bound credentials'}.items():
             p = self.home / name
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -512,6 +515,9 @@ assert backup.snapshot_databases(home, home / 'stage') == []
         self.assertEqual((restored / 'projects/app/.git/unpushed').read_text(), 'local commit')
         self.assertEqual((restored / 'projects/app/asset.png').read_text(), 'valuable image')
         self.assertFalse((restored / 'projects/app/node_modules').exists())
+        self.assertFalse((restored / 'projects/ultimate-portugal/dist').exists())
+        self.assertEqual((restored / 'projects/ultimate-portugal/src/page.md').read_text(), 'site source')
+        self.assertTrue((restored / 'projects/app/dist/kept.html').exists())
         self.assertFalse((restored / '.config/restic-offsite').exists())
         self.assertFalse((restored / r'projects/app/state[work]?*\data.sqlite').exists())
         self.assertFalse((restored / r'projects/app/state[work]?*\data.sqlite-wal').exists())
