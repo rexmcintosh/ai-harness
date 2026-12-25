@@ -161,17 +161,30 @@ def google_allowed(config: PlanConfig, repo: str | None) -> bool:
 
 def google_allowed_for(config: PlanConfig, cwd, paths=()) -> bool:
     """The same question for one command: the working directory and every named file must be in
-    allowed repositories. A file outside any repository is refused too, because nothing says whose it is.
+    allowed repositories. A file outside any repository is refused too, because nothing says whose it is,
+    and so is one that git does not track: a public repository's folder can hold private state files.
     For text on stdin the caller also asks diff_is_from."""
     try:
         from .jev import repo_name
-        return all(google_allowed(config, repo_name(p)) for p in (cwd, *paths))
+        return all(google_allowed(config, repo_name(p)) for p in (cwd, *paths)) and all(map(_all_tracked, paths))
     except Exception:  # noqa: BLE001 - not knowing means "do not send"
         return False
 
 
 _DIFF_LINE = re.compile(r"[ +\-\\]|@@ |diff --git |index |(old|new|new file|deleted file) mode |(dis)?similarity index "
                         r"|(rename|copy) (from|to) |Binary files ")
+
+
+def _all_tracked(path) -> bool:
+    """Is everything a council command would read at `path` tracked by git? In a folder, hidden files are
+    never read (council/files.py) and Python's compiled files are not text. A file named by itself is read
+    whatever it is called."""
+    target = Path(path).resolve()
+    def skipped(name):
+        return target.is_dir() and any(part.startswith(".") or part == "__pycache__" for part in Path(name).parts)
+    done = subprocess.run(["git", "-C", str(target if target.is_dir() else target.parent), "ls-files", "--others",
+                           "-z", "--", str(target)], capture_output=True, text=True, timeout=30)
+    return done.returncode == 0 and all(skipped(name) for name in done.stdout.split("\0") if name)
 
 
 def diff_is_from(repo_dir, text: str) -> bool:

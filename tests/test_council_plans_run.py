@@ -289,6 +289,7 @@ def repos(tmp_path):
         (tmp_path / name).mkdir()
         subprocess.run(["git", "init", "-q", str(tmp_path / name)], check=True)
         (tmp_path / name / "f.py").write_text("x")
+        subprocess.run(["git", "-C", str(tmp_path / name), "add", "."], check=True)
     (tmp_path / "loose.diff").write_text("x")
     return tmp_path
 
@@ -378,6 +379,18 @@ def test_a_question_with_piped_text_never_goes_to_google(home, capsys, monkeypat
     client, run = neon_run(home, agy_answers())
     assert run_cli([*ask(), "--file", "-"], client, capsys, panel=NEON_PANEL)[0] == 0
     assert run.execs("codex") and not run.execs("agy")
+
+
+@pytest.mark.parametrize("name,folder_allowed", [("state.json", False), (".hidden", True), ("__pycache__/f.pyc", True)])
+def test_a_file_that_git_does_not_track_keeps_its_folder_away_from_google(repos, name, folder_allowed):
+    folder = repos / "open"
+    (folder / ".gitignore").write_text("state.json\n__pycache__/\n")
+    (folder / name).parent.mkdir(exist_ok=True)
+    (folder / name).write_text("private state")
+    config = PlanConfig(google_repos=["open"])
+    assert plans.google_allowed_for(config, folder, [folder]) is folder_allowed
+    assert not plans.google_allowed_for(config, folder, [folder / name])       # `ask --file` reads any file
+    assert plans.google_allowed_for(config, folder, [folder / "f.py"])
 
 
 def test_the_owners_own_file_adds_a_repository(repos, monkeypatch):

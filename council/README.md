@@ -109,7 +109,7 @@ child that is not isolated is a failed seat.
 call moves to the fallback too. The report is then marked `REDUCED PANEL` with the reason. A reply from a
 child that was not locked down is still a failed seat. Google gets work only from repositories on the
 list `google_repos` in `panels.toml`, or in `~/.config/council/google-repos.txt` (one name per line), and only
-when the working directory and every file on the command line are in one. Otherwise the seat runs on Codex and
+when the working directory and every file on the command line are in one and git tracks those files. Otherwise the seat runs on Codex and
 the report says so; that is not a reduced panel. Text on stdin must also be a git diff of commits
 in the working directory's repository (`git diff <base>...HEAD`). Tests, terms and reasons: `docs/council-neon-seat-2026-12-25.md`.
 
@@ -125,8 +125,9 @@ answered, whether the run counts, and which seat ran on which tool and model.
 is accepted and not used.
 
 **Isolation.** A child has no tools, MCP servers, hooks, plugins, project or memory files, or saved
-session, and an environment built from an allow list. The login is checked before the first model
-call of each tool, each run: a login that is not the plan is not used. Codex's prompt is previewed
+session, and an environment built from an allow list. The Claude and Codex logins are checked
+before the first model call of each run: a login that is not the plan is not used. `agy` has no such check: it
+gets no API key from us, and paid credits are off. Codex's prompt is previewed
 once per model per run, and Claude's reply carries its own setup. Either way a child that is not
 isolated is refused. These checks fail closed, so a tool update can stop a run outright, with the
 reason in the message. After updating `claude`, `codex` or `agy`, run the live proof:

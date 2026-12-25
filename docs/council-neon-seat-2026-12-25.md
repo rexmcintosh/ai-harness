@@ -58,7 +58,8 @@ let Google use the data to provide the service and to keep it safe, they give no
 input is deleted, and they ask users not to submit confidential information.
 
 So the seat is held back by default. It is used only when the working directory and every file named on
-the command line are in a repository on the list: `google_repos` in `council/panels.toml` (public
+the command line are in a repository on the list, and git tracks those files (a public repository's folder
+can hold private state that git ignores). The list is `google_repos` in `council/panels.toml` (public
 repositories only) or the owner's own `~/.config/council/google-repos.txt`, one name per line. For any
 other work the seat runs on Codex, and the report says that Google was not used. That is not a reduced
 panel.
