@@ -21,7 +21,7 @@ rm -rf "$HOME/.local/lib/python3.12/site-packages"
 python3 -m pip install --user --break-system-packages --quiet -r "$REQ"
 echo "user-site: $(python3 -m pip list --user --format=freeze 2>/dev/null | wc -l) packages"
 
-# --- council + friends (backlog-run, session-gc, jev, notion-work-queue, portfolio-cockpit, venice-usage)
+# --- council + friends (backlog-run, session-gc, jev, notion-work-queue, portfolio-cockpit)
 export PATH="$HOME/.local/bin:$PATH"
 pipx install --force "$HERE" >/dev/null
 pipx list --short

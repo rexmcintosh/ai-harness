@@ -143,10 +143,14 @@ def health_sources(config, catalog):
 
 
 def resources(config):
-    path = Path(config.get('USAGE_DB') or Path.home() / '.local/state/venice-usage/ledger.db')
     result = {'cash_result': None, 'cash_spend': None, 'allocation': None, 'owner_time_eur_per_hour': 75,
               'time_value_is_nominal': True, 'usage': [], 'observed_at': stamp(),
               'detail': 'Cash results and allocations are not reconciled. Tokens measure recorded use, not cash or value.'}
+    if not config.get('USAGE_DB'):
+        # The shared ledger that used to be the default was retired on 2026-12-25.
+        result.update(status='unavailable', detail='No usage record is connected. ' + result['detail'])
+        return result
+    path = Path(config['USAGE_DB'])
     try:
         since = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
         with sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=2) as db:

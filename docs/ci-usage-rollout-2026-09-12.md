@@ -1,5 +1,8 @@
 # Rolling out the CI usage artifact — verified runbook, 2026-09-12
 
+> **Retired 2026-12-25.** The `venice_usage` package and the `venice-usage` command are removed:
+> nothing in this setup calls the paid API whose use they recorded. This page is history.
+
 The receiving half shipped on 2026-09-11 (`venice_usage/portable.py`,
 `venice-usage export|ingest`, `tools/ci-usage/pull.sh`). This is the sending
 half: three edits and a pin bump in each of the 18 repos that run the merge

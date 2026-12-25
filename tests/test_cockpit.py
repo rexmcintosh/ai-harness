@@ -113,6 +113,13 @@ def test_resource_reader_uses_real_ledger_schema_and_never_calls_tokens_cash(tmp
     assert data['cash_result'] is None and data['cash_spend'] is None
 
 
+def test_resource_reader_says_so_when_no_usage_record_is_connected():
+    from cockpit.sources import resources
+    data = resources({})
+    assert data['status'] == 'unavailable' and data['usage'] == []
+    assert data['detail'].startswith('No usage record is connected.')
+
+
 def test_remote_partial_feed_is_rejected_and_accounts_stay_scoped(world, tmp_path, monkeypatch):
     from cockpit import remote
     class Response:
