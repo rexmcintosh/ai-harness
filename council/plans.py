@@ -171,10 +171,6 @@ def google_allowed_for(config: PlanConfig, cwd, paths=()) -> bool:
         return False
 
 
-_DIFF_LINE = re.compile(r"[ +\-\\]|@@ |diff --git |index |(old|new|new file|deleted file) mode |(dis)?similarity index "
-                        r"|(rename|copy) (from|to) |Binary files ")
-
-
 def _all_tracked(path) -> bool:
     """Is everything a council command would read at `path` tracked by git? In a folder, hidden files are
     never read (council/files.py) and Python's compiled files are not text. A file named by itself is read
@@ -187,31 +183,46 @@ def _all_tracked(path) -> bool:
     return done.returncode == 0 and all(skipped(name) for name in done.stdout.split("\0") if name)
 
 
+_DIFF_HEAD = re.compile(r"diff --git |index [0-9a-f]+\.\.[0-9a-f]+( \d+)?$|(---|\+\+\+) |(old|new|new file|deleted file) mode \d+$"
+                        r"|(dis)?similarity index \d+%$|(rename|copy) (from|to) ")
+
+
 def diff_is_from(repo_dir, text: str) -> bool:
     """Is this text a git diff of the repository at `repo_dir`, and nothing else? A git diff names each
-    changed file's old and new contents by hash, and git can say if it holds them. Both must be here, so
-    a private fork that shares only the old file is refused. The price: a piped diff of work that is not
-    committed is refused too; `council review --diff` is the way for that. This catches a mistake; it is
-    no proof against someone who builds a false diff on purpose."""
-    lines = text.rstrip("\n").split("\n")
-    if not lines[0].startswith("diff --git ") or not all(_DIFF_LINE.match(line) for line in lines):
-        return False
-    hashes = []
-    for section in re.split(r"^diff --git ", text, flags=re.M)[1:]:
-        if not re.search(r"^(@@ |Binary files )", section, re.M):
-            continue                       # a rename, a mode, an empty file: no contents to judge
-        found = re.search(r"^index ([0-9a-f]{7,64})\.\.([0-9a-f]{7,64})", section, re.M)
-        if not found:
-            return False
-        hashes += [h for h in found.groups() if h.strip("0")]      # zeros: the file is new or deleted
-    if not hashes:
+    changed file's old and new contents by hash. This repository must hold both, and every line of the
+    diff must be in them, so whatever passes is already in this repository. File names are the only part
+    taken on trust. A diff of work that is not committed is refused, because its new contents are not
+    stored yet (`council review --diff` is the way for that), and so is one with a binary file, a bare
+    rename or a bare mode change."""
+    def contents(name) -> list[str]:
+        if not name.strip("0"):                       # a new or a deleted file
+            return []
+        done = subprocess.run(["git", "-C", str(repo_dir), "cat-file", "blob", name], capture_output=True, timeout=30)
+        if done.returncode != 0:
+            raise LookupError(name)
+        return [line.rstrip("\r") for line in done.stdout.decode("utf-8", "replace").split("\n")]
+
+    before, *sections = re.split(r"^(?=diff --git )", text.rstrip("\n"), flags=re.M)
+    if before or not sections:
         return False
     try:
-        done = subprocess.run(["git", "-C", str(repo_dir), "cat-file", "--batch-check"], text=True, timeout=30,
-                              input="".join(f"{h}\n" for h in hashes), capture_output=True)
-    except (OSError, subprocess.SubprocessError):
+        for section in sections:
+            head, *hunks = re.split(r"^(?=@@ )", section.rstrip("\n"), flags=re.M)
+            found = re.search(r"^index ([0-9a-f]{7,64})\.\.([0-9a-f]{7,64})", head, re.M)
+            if not (found and hunks and all(map(_DIFF_HEAD.match, head.rstrip("\n").split("\n")))):
+                return False
+            old, new = map(contents, found.groups())
+            sides = {" ": set(old) & set(new), "-": set(old), "+": set(new), "\\": {" No newline at end of file"}}
+            for hunk in hunks:
+                first, *lines = hunk.rstrip("\n").split("\n")
+                place = re.match(r"@@ -[\d,]+ \+[\d,]+ @@ ?(.*)", first)      # git repeats an old line after the @@
+                if not place or not any(place[1].strip() in line for line in old or [""]):
+                    return False
+                if not all(line[1:].rstrip("\r") in sides.get(line[:1], ()) for line in lines):
+                    return False
+        return True
+    except (LookupError, OSError, subprocess.SubprocessError):
         return False
-    return [line.split()[1:2] for line in done.stdout.splitlines()] == [["blob"]] * len(hashes)
 
 
 # --- finding and running a child ----------------------------------------------------------

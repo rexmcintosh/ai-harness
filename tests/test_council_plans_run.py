@@ -356,12 +356,28 @@ def test_a_private_fork_that_shares_the_old_file_is_refused(repos, two_diffs):
     assert not plans.diff_is_from(repos / "open", _git(repos / "private", "diff"))
 
 
-def test_a_rename_and_an_empty_file_beside_a_real_change_are_fine(repos, two_diffs):
-    _git(repos / "open", "mv", "new.py", "renamed.py")
-    (repos / "open" / "f.py").write_text("again\n\nmore\n")
-    (repos / "open" / "empty.py").write_text("")
-    _git(repos / "open", "add", ".")
-    assert plans.diff_is_from(repos / "open", _git(repos / "open", "diff", "--cached", "-M"))
+def test_a_diff_that_was_changed_by_hand_is_refused(repos, two_diffs):
+    changed, _ = two_diffs["open"]
+    assert "+second open\n" in changed
+    for edited in (changed + "+private work\n", changed + "-private work\n", changed + " private work\n",
+                   changed.replace("@@\n", "@@ private work\n"), changed.replace("second open", "private work"),
+                   changed.replace("--- a/f.py", "similarity index private work\n--- a/f.py")):
+        assert edited != changed and not plans.diff_is_from(repos / "open", edited)
+
+
+def test_ordinary_diffs_pass_and_those_with_nothing_to_check_do_not(repos, two_diffs):
+    repo = repos / "open"
+    body = "def one():\n    a = 1\n\n\n    b = 2\n    c = 3\n    d = 4\n    return b"          # no newline at the end
+    (repo / "g.py").write_text(body)
+    _git(repo, "add", "."); _git(repo, "commit", "-qm", "g")
+    (repo / "g.py").write_bytes(body.replace("return b", "return c\r\n\n\u00e9").encode())
+    _git(repo, "mv", "new.py", "renamed.py"); (repo / "renamed.py").write_text("new open\nand more\n")
+    _git(repo, "rm", "-q", "f.py"); _git(repo, "add", "."); _git(repo, "commit", "-qm", "all")
+    diff = _git(repo, "diff", "-M10", "HEAD~1..HEAD")
+    assert "No newline at end" in diff and "rename to" in diff and "@@ def one" in diff and "deleted file" in diff
+    assert plans.diff_is_from(repo, diff)
+    _git(repo, "mv", "renamed.py", "again.py"); _git(repo, "commit", "-qm", "bare rename")
+    assert not plans.diff_is_from(repo, _git(repo, "diff", "-M", "HEAD~1..HEAD"))
 
 
 @pytest.mark.parametrize("source,used", [("open", True), ("private", False)])
@@ -559,6 +575,7 @@ def world(monkeypatch, home):
 
 
 def test_every_command_runs_on_the_plans_with_no_key_in_the_environment(world, capsys, monkeypatch, tmp_path):
+    monkeypatch.setattr(plans, "google_allowed_for", lambda config, cwd, paths=(): True)     # whatever this checkout is called
     assert cli.main(["ask", "q", "--format", "md"]) == 0
     out = capsys.readouterr().out
     assert "Council run" in out.splitlines()[0]
@@ -566,7 +583,7 @@ def test_every_command_runs_on_the_plans_with_no_key_in_the_environment(world, c
     monkeypatch.setattr("sys.stdin", io.StringIO("some change"))
     assert cli.main(["review", "-", "--format", "md"]) == 0
     assert "Chair: codex/" in capsys.readouterr().out
-    assert {_tool(c) for c in world.execs()} == {"claude", "codex", "agy"}     # this repository is on Google's list
+    assert {_tool(c) for c in world.execs()} == {"claude", "codex", "agy"}
 
 
 @pytest.mark.parametrize("value", ["off", "auto", "force", "sometimes"])
