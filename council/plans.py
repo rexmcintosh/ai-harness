@@ -772,7 +772,7 @@ class PlanClient:
         """agy keeps every conversation on disk and has no switch for it. Delete this one: its own
         `clean` leaves the transcript in brain/, so that folder goes too. A copy that stays behind
         never changes the review, but it is said."""
-        if not events:                    # it never started a session (signed out, say)
+        if not any(e.get("event") == "init" or e.get("conversation_id") for e in events):    # no session (signed out, say)
             return
         home = Path(env.get("HOME") or "~").expanduser() / _AGY_HOME
         try:

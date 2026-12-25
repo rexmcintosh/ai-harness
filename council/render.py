@@ -165,7 +165,7 @@ def render_run_banner(report, fmt: str = "md") -> str:
         title = "COUNCIL RUN, REDUCED PANEL"
     else:
         title = "Council run"
-    lines = [f"Out: {why}. Its calls went to another plan." for _tool, why in sorted(report.out.items())]
+    lines = [f"Out: {why.rstrip('.')}. Its calls went to another plan." for _tool, why in sorted(report.out.items())]
     lines += [f"One call moved: {why}. It went to another plan." for why in report.moved]
     lines += [f"Note: {why}." for why in report.held]
     lines += [f"Model families that answered: {len(report.families)} ({used}).",

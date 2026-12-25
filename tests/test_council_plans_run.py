@@ -234,7 +234,8 @@ def test_three_families_answer_when_google_may_be_used(home, capsys):
     assert "Model families that answered: 2 (OpenAI, Google)" in banner
 
 
-SIGNED_OUT = {"rc": 1, "stdout": "", "stderr": "authentication required. Run 'agy' to log in"}
+SIGNED_OUT = {"rc": 1, "stdout": json.dumps({"event": "result", "result": {
+    "status": "ERROR", "error": "authentication failed or timed out"}}), "stderr": "authentication required. Run 'agy' to log in"}
 AT_LIMIT = {"rc": 1, "stdout": agy_stream("", status="ERROR", error="429 weekly quota exhausted")}
 
 
