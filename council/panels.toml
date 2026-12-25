@@ -30,7 +30,7 @@ chair_max_completion_tokens = 12000
 # from the measurements in docs/council-backup-mode-2026-11-04.md, with room for 200 KB of input.
 [settings.plans]
 max_concurrent = 4      # children at once, per run
-# Whose work may go to Google. Any other repository, or none, uses the seat's fallback. Only public
+# Whose work may go to Google, by checkout folder name. Any other repository, or none, uses the seat's fallback. Only public
 # repositories belong here; the owner's own additions go in ~/.config/council/google-repos.txt.
 google_repos   = ["ai-harness"]
 

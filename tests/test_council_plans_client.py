@@ -1240,13 +1240,40 @@ def test_the_agy_session_is_deleted_whatever_the_reply(home, reply):
     assert os.listdir(brain) == ["another-session"]
 
 
-@pytest.mark.parametrize("session", ["../../..", "", "."])
-def test_a_strange_session_name_deletes_nothing(home, session):
+def test_the_agy_session_is_deleted_after_our_own_time_limit_too(home, capsys):
+    def slow(call):
+        if Path(call.argv[0]).name == "agy":
+            raise subprocess.TimeoutExpired(call.argv, call.timeout, output=agy_stream().splitlines()[0])
+    run = FakeRun(on_exec=slow)
+    assert make_agy(home, run).answer("neon-seat", "s", "u")[1].tool == "codex"
+    assert ["conversations", "clean", "--yes", AGY_SESSION] in [c.argv[1:] for c in run.calls]
+    assert capsys.readouterr().err == ""
+
+
+def test_a_timeout_keeps_what_the_child_said_before_it(tmp_path):
+    with pytest.raises(subprocess.TimeoutExpired) as caught:
+        plans.run_child([sys.executable, "-uc", "import time; print('hello'); time.sleep(60)"], input="",
+                        env={"PATH": "/usr/bin:/bin"}, cwd=str(tmp_path), timeout=2)
+    assert caught.value.output == "hello\n"
+
+
+def test_a_session_that_could_not_be_deleted_is_said(home, capsys):
+    run = FakeRun()
+    def refuse_clean(argv, **kw):
+        done = run(argv, **kw)
+        return SimpleNamespace(returncode=1, stdout="", stderr="no") if "clean" in argv else done
+    assert make_agy(home, refuse_clean).answer("neon-seat", "s", "u")[1].tool == "agy"      # the review stands
+    assert "may have kept a copy" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("session", ["../../..", "", ".", 5])
+def test_a_strange_session_name_deletes_nothing(home, session, capsys):
     (home / ".gemini" / "antigravity-cli" / "brain").mkdir(parents=True)
     run = FakeRun(agy=agy_stream(session=session))
     make_agy(home, run).complete("neon-seat", "s", "u")
     assert (home / ".gemini" / "antigravity-cli" / "brain").exists()
     assert not [c for c in run.calls if "clean" in c.argv]
+    assert "may have kept a copy" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("reply,word", [

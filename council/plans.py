@@ -162,12 +162,28 @@ def google_allowed(config: PlanConfig, repo: str | None) -> bool:
 def google_allowed_for(config: PlanConfig, cwd, paths=()) -> bool:
     """The same question for one command: the working directory and every named file must be in
     allowed repositories. A file outside any repository is refused too, because nothing says whose it is.
-    Text on stdin is judged by the working directory alone."""
+    For text on stdin the caller also asks diff_is_from."""
     try:
         from .jev import repo_name
         return all(google_allowed(config, repo_name(p)) for p in (cwd, *paths))
     except Exception:  # noqa: BLE001 - not knowing means "do not send"
         return False
+
+
+def diff_is_from(repo_dir, text: str) -> bool:
+    """Is this text a git diff of the repository at `repo_dir`? Every changed file in a git diff names its
+    old and new contents by hash, and git can say if it holds them. So a diff piped in from another
+    repository is recognized, whatever folder the command runs in."""
+    pairs = re.findall(r"^index ([0-9a-f]{7,64})\.\.([0-9a-f]{7,64})", text, re.M)
+    if not pairs or not text.lstrip().startswith("diff --git "):
+        return False
+    try:
+        done = subprocess.run(["git", "-C", str(repo_dir), "cat-file", "--batch-check"], text=True, timeout=30,
+                              input="".join(f"{h}\n" for pair in pairs for h in pair), capture_output=True)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    held = [line.split()[1:2] == ["blob"] for line in done.stdout.splitlines()]
+    return len(held) == 2 * len(pairs) and all(old or new for old, new in zip(held[::2], held[1::2]))
 
 
 # --- finding and running a child ----------------------------------------------------------
@@ -223,10 +239,10 @@ def run_child(argv, *, input, env, cwd, timeout):
     try:
         try:
             out, err = proc.communicate(input, timeout=timeout)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
             _kill_group(proc)
             with contextlib.suppress(subprocess.TimeoutExpired):
-                proc.communicate(timeout=5)
+                exc.output = proc.communicate(timeout=5)[0]
             raise
         return subprocess.CompletedProcess(argv, proc.returncode, out, err)
     finally:
@@ -245,7 +261,9 @@ class PlanClient:
                  google_ok: bool = False):
         self.config = config
         # Tools this run may not use at all. That is a standing choice, not a plan that is out.
-        self.held = {} if google_ok else {"agy": "this repository is not on the list of work that may go to Google"}
+        self.held: dict[str, str] = {}
+        if not google_ok:
+            self.hold_google("this repository is not on the list of work that may go to Google")
         self.moved: list[str] = []         # why single calls went to their fallback, in order
         self.environ = dict(os.environ if environ is None else environ)
         self._run = run or run_child
@@ -268,6 +286,9 @@ class PlanClient:
         self._claude_cleared = False
         self._plugins_off = set(CLAUDE_BUILTIN_PLUGINS)
         self._agy_stopped: str | None = None
+
+    def hold_google(self, why: str) -> None:
+        self.held.setdefault("agy", why)
 
     def available_tools(self) -> list[str]:
         """The tools found here that can hold a whole run."""
@@ -348,8 +369,10 @@ class PlanClient:
     def _call(self, tool: str, route_timeout: int, argv, *, input, env, cwd):
         try:
             return self._run(argv, input=input, env=env, cwd=cwd, timeout=route_timeout)
-        except subprocess.TimeoutExpired:
-            raise PlanError(f"{tool}: timed out after {route_timeout}s") from None
+        except subprocess.TimeoutExpired as exc:
+            failure = PlanError(f"{tool}: timed out after {route_timeout}s")
+            failure.output = exc.output           # what it said before it was stopped
+            raise failure from None
         except OSError as exc:
             raise PlanError(f"{tool}: could not start ({exc})") from None
 
@@ -739,6 +762,7 @@ class PlanClient:
             try:
                 done = self._call("agy", route.timeout, argv, input=message, env=env, cwd=cwd)
             except PlanError as exc:
+                self._forget_agy(tool_path, list(_json_lines(getattr(exc, "output", None))), env, cwd)
                 raise CallMoved(str(exc)) from None
             events = list(_json_lines(done.stdout))
             self._forget_agy(tool_path, events, env, cwd)
@@ -746,16 +770,22 @@ class PlanClient:
 
     def _forget_agy(self, tool_path, events, env, cwd) -> None:
         """agy keeps every conversation on disk and has no switch for it. Delete this one: its own
-        `clean` leaves the transcript in brain/, so that folder goes too. Best effort."""
-        try:
-            found = str(uuid.UUID(next(e["conversation_id"] for e in events if e.get("conversation_id"))))
-        except (StopIteration, ValueError):
+        `clean` leaves the transcript in brain/, so that folder goes too. A copy that stays behind
+        never changes the review, but it is said."""
+        if not events:                    # it never started a session (signed out, say)
             return
-        with contextlib.suppress(PlanError):
-            self._call("agy", _DEBUG_TIMEOUT, [tool_path, "conversations", "clean", "--yes", found],
-                       input="", env=env, cwd=cwd)
-        if env.get("HOME"):
-            shutil.rmtree(Path(env["HOME"]) / _AGY_HOME / "brain" / found, ignore_errors=True)
+        home = Path(env.get("HOME") or "~").expanduser() / _AGY_HOME
+        try:
+            found = str(uuid.UUID(str(next(e["conversation_id"] for e in events if e.get("conversation_id")))))
+            cleaned = self._call("agy", _DEBUG_TIMEOUT, [tool_path, "conversations", "clean", "--yes", found],
+                                 input="", env=env, cwd=cwd).returncode == 0
+            transcript = home / "brain" / found
+            shutil.rmtree(transcript, ignore_errors=True)
+            if cleaned and not transcript.exists():
+                return
+        except (StopIteration, ValueError, PlanError):
+            pass
+        print(f"council: agy may have kept a copy of this call under {home}; it could not be deleted.", file=sys.stderr)
 
     def _read_agy(self, done, events, route) -> str:
         def last(kind) -> dict:

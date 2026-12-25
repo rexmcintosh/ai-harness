@@ -232,7 +232,14 @@ def main(argv=None, *, _settings: Settings = None, _panels=None, _client=None) -
 
 
 def _dispatch(args, settings, panels, client) -> int:
+    def judge_stdin(text):
+        """The folder says nothing about piped text, so it goes to Google only when it is a diff of this repository."""
+        if isinstance(client, plans.RunClient) and not plans.diff_is_from(os.getcwd(), text):
+            client.plans.hold_google("the text on stdin is not a git diff of this repository")
+
     if args.cmd == "ask":
+        if "-" in (args.file or []):
+            judge_stdin("")
         ctx = _gather_context(args.question, args.file, settings.byte_cap)
         return _run(ctx, args.panel, settings, panels, client, args.rigor, args.format,
                     task_type="ask")
@@ -253,6 +260,7 @@ def _dispatch(args, settings, panels, client) -> int:
             text = proc.stdout
         elif args.path == "-" or args.path is None:
             text = sys.stdin.read()
+            judge_stdin(text)
         else:
             explicit_path = True
             text = _read_for_review(args.path, settings.byte_cap)

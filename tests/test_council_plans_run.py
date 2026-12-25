@@ -307,6 +307,55 @@ def test_work_goes_to_google_only_from_a_listed_repository(repos, monkeypatch, c
     assert plans.google_allowed_for(config, repos / cwd, [repos / p for p in paths]) is allowed
 
 
+def _git(cwd, *args):
+    return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                          check=True, capture_output=True, text=True).stdout
+
+
+@pytest.fixture
+def two_diffs(repos):
+    """For each repository a diff of a changed file, and one of a committed new file."""
+    diffs = {}
+    for name in ("open", "private"):
+        repo = repos / name
+        (repo / "f.py").write_text(f"first {name}\n")
+        _git(repo, "add", "."); _git(repo, "commit", "-qm", "one")
+        (repo / "new.py").write_text(f"new {name}\n")
+        _git(repo, "add", "."); _git(repo, "commit", "-qm", "two")
+        (repo / "f.py").write_text(f"second {name}\n")
+        diffs[name] = (_git(repo, "diff"), _git(repo, "diff", "HEAD~1..HEAD"))
+    return diffs
+
+
+def test_a_diff_is_known_by_the_repository_that_holds_its_files(repos, two_diffs):
+    changed, added = two_diffs["open"]
+    assert plans.diff_is_from(repos / "open", changed) and plans.diff_is_from(repos / "open", added)
+    for foreign in two_diffs["private"]:
+        assert not plans.diff_is_from(repos / "open", foreign)
+        assert not plans.diff_is_from(repos / "open", changed + foreign)     # one foreign file is enough
+    assert not plans.diff_is_from(repos / "open", "just some notes")
+    assert not plans.diff_is_from(repos / "open", "private notes first\n" + changed)
+    assert not plans.diff_is_from(repos / "open", "")
+    assert not plans.diff_is_from(repos, changed)                             # not a repository
+
+
+@pytest.mark.parametrize("source,used", [("open", True), ("private", False)])
+def test_a_piped_diff_goes_to_google_only_from_its_own_repository(home, capsys, monkeypatch, repos, two_diffs, source, used):
+    monkeypatch.chdir(repos / "open")
+    monkeypatch.setattr("sys.stdin", io.StringIO(two_diffs[source][0]))
+    client, run = neon_run(home, agy_answers())
+    rc, out, _ = run_cli(["review", "-", "--format", "md"], client, capsys, panel=NEON_PANEL)
+    assert rc == 0 and bool(run.execs("agy")) is used
+    assert ("Google was not used: the text on stdin is not a git diff" in out) is not used
+
+
+def test_a_question_with_piped_text_never_goes_to_google(home, capsys, monkeypatch):
+    monkeypatch.setattr("sys.stdin", io.StringIO("notes"))
+    client, run = neon_run(home, agy_answers())
+    assert run_cli([*ask(), "--file", "-"], client, capsys, panel=NEON_PANEL)[0] == 0
+    assert run.execs("codex") and not run.execs("agy")
+
+
 def test_the_owners_own_file_adds_a_repository(repos, monkeypatch):
     monkeypatch.setenv("HOME", str(repos))
     assert not plans.google_allowed(PlanConfig(), "private")

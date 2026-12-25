@@ -45,7 +45,8 @@ A trap: when `agy` reaches its own time limit it exits 0 with status `SUCCESS` a
 - The input goes over stdin (`--input-format stream-json`), so it is not in the process list and the
   128 KB limit on one argument does not apply. File mentions such as `@/path` in the text are not expanded.
 - `agy` saves every conversation. The client deletes the session after each call, and the transcript
-  folder that `agy conversations clean` leaves behind. A call killed from outside can leave one.
+  folder that `agy conversations clean` leaves behind, also after a timeout. If it cannot, it says so on
+  stderr. A council process that is itself killed can leave one.
 - `--json-schema` is not used: it doubled the tokens and returned the object three times.
 
 ## Whose work may go to Google
@@ -60,8 +61,13 @@ So the seat is held back by default. It is used only when the working directory 
 the command line are in a repository on the list: `google_repos` in `council/panels.toml` (public
 repositories only) or the owner's own `~/.config/council/google-repos.txt`, one name per line. For any
 other work the seat runs on Codex, and the report says that Google was not used. That is not a reduced
-panel. Text on stdin is judged by the working directory alone, so run the review from the repository
-the diff belongs to.
+panel.
+
+Piped text gets one more check, because the folder says nothing about it. It must be a git diff whose
+file hashes this repository holds, so `git -C ../other diff | council review -` keeps the other
+repository's code away from Google. Two limits remain. A question typed on the command line is judged by the
+folder alone. A repository is known by the name of its main checkout folder, so do not give another
+checkout a listed name.
 
 The terms and the FAQ (<https://antigravity.google/docs/faq>) allow other tools to call `agy` as a tool
 or sub-agent. They forbid using it as a raw model proxy for an external agent loop. One review seat,
