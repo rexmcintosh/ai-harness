@@ -71,6 +71,8 @@ class SweepReport:
     dropped: int = 0  # files beyond max_chunks (surfaced, never silent)
     summary: str = ""
     error: str | None = None
+    seats: list = field(default_factory=list)       # one MemberResult per seat; error only when it read no file
+    unread: list[str] = field(default_factory=list)  # files that half the seats or more could not review
     # Display-only note from council.signals.collect_sweep; None when Jev did not run.
     jev_shadow: dict | None = None
 

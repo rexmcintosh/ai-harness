@@ -1,94 +1,14 @@
-"""Output caps: `max_completion_tokens` on every Venice call.
+"""Output ceilings: how `max_completion_tokens` resolves from panels.toml and reaches each call.
 
-Before this, nothing in council/ or diem/ set any completion bound, so a
-one-line `council ask` and a 200 KB code review both bought one unbounded
-synthesis. The cap is a blast-radius guard, not an average-cost cut — it bounds
-the tail, and the defaults are sized so that no call in 54 days of ledger
-history would have been truncated.
-
-Field name: `max_completion_tokens`. Venice's own OpenAPI spec (version
-20260911.122036, fetched the day this landed) documents `max_tokens` as "now
-deprecated in favor of max_completion_tokens", and describes the replacement as
-"an upper bound ... including visible output tokens and reasoning tokens".
-Every current council seat is a reasoning model, so the reasoning half is the
-half that matters.
-"""
+The claude and codex tools have no such switch, so the plan client accepts the value and does not use
+it (tests/test_council_plans_client.py). The sizes come from 54 days of measured replies:
+docs/output-caps-2026-09-11.md."""
 from __future__ import annotations
 import textwrap
 
 import pytest
 
 from council.config import Settings, load_panels, resolve_budget
-from council.venice import VeniceClient
-
-
-def _resp(content='{"ok": true}', status=200):
-    class R:
-        status_code = status
-        def json(self): return {"choices": [{"message": {"content": content}}]}
-        def raise_for_status(self): pass
-    return R()
-
-
-def _capture():
-    sent = {}
-    def post(url, **kw):
-        sent.update(kw["json"])
-        return _resp()
-    return sent, post
-
-
-# ---------- the client sends it -------------------------------------------
-
-def test_complete_sends_max_completion_tokens_when_configured():
-    sent, post = _capture()
-    VeniceClient("k", post=post, max_completion_tokens=8000).complete("m", "s", "u")
-    assert sent["max_completion_tokens"] == 8000
-
-
-def test_complete_uses_the_current_field_not_the_deprecated_one():
-    sent, post = _capture()
-    VeniceClient("k", post=post, max_completion_tokens=8000).complete("m", "s", "u")
-    assert "max_tokens" not in sent
-
-
-def test_complete_omits_the_cap_when_none_is_configured():
-    sent, post = _capture()
-    VeniceClient("k", post=post).complete("m", "s", "u")
-    assert "max_completion_tokens" not in sent
-
-
-@pytest.mark.parametrize("value", [0, -1])
-def test_zero_or_negative_disables_the_cap(value):
-    """The operator's kill switch, and it matches Venice's own semantics:
-    'values of 0 or less are ignored'. Setting 0 in panels.toml must send
-    nothing at all rather than a nonsense bound."""
-    sent, post = _capture()
-    VeniceClient("k", post=post, max_completion_tokens=value).complete("m", "s", "u")
-    assert "max_completion_tokens" not in sent
-
-
-def test_a_per_call_cap_overrides_the_client_default():
-    sent, post = _capture()
-    VeniceClient("k", post=post, max_completion_tokens=8000).complete(
-        "m", "s", "u", max_completion_tokens=24000)
-    assert sent["max_completion_tokens"] == 24000
-
-
-def test_a_per_call_zero_overrides_a_client_default():
-    sent, post = _capture()
-    VeniceClient("k", post=post, max_completion_tokens=8000).complete(
-        "m", "s", "u", max_completion_tokens=0)
-    assert "max_completion_tokens" not in sent
-
-
-def test_the_cap_does_not_disturb_the_rest_of_the_payload():
-    sent, post = _capture()
-    VeniceClient("k", post=post, max_completion_tokens=100, temperature=0).complete(
-        "m", "sys", "usr")
-    assert sent["model"] == "m" and sent["temperature"] == 0
-    assert sent["response_format"] == {"type": "json_object"}
-    assert [x["role"] for x in sent["messages"]] == ["system", "user"]
 
 
 # ---------- resolving a budget from config --------------------------------
@@ -226,7 +146,7 @@ def test_a_config_with_no_cap_keys_at_all_still_loads(tmp_path):
 # ---------- the shipped defaults are the ones the evidence supports -------
 
 # Highest completion_tokens ever recorded per role in
-# ~/.local/state/venice-usage/ledger.db, project IN ('council','backlog-runner'),
+# the usage ledger of that time, project IN ('council','backlog-runner'),
 # 1,732 rows spanning 2026-07-20 .. 2026-09-11:
 #
 #   member seats pooled (n=1312)  p99 10804   p99.9 14549   max 17142  (gpt-53-codex)
@@ -252,10 +172,7 @@ def test_shipped_defaults_clear_every_output_ever_observed():
 
 
 def test_shipped_caps_are_far_below_what_the_models_would_allow():
-    """The point of the cap. Venice's catalogue lets gpt-53-codex and
-    claude-opus-4-8 emit 128,000 completion tokens; at 17.5 and 30 DIEM/Mtok
-    that is a 6.28 DIEM round of completions from four seats. Capped, the same
-    round's completions are bounded at 0.81."""
+    """The point of a cap: a model may emit 128,000 completion tokens."""
     settings, panels = load_panels()
     b = resolve_budget(settings, panels["code-review"], "daily")
     assert b.chair <= 12000
@@ -349,57 +266,3 @@ def test_run_pr_review_without_settings_still_caps_from_the_class_defaults(tmp_p
     assert client.cap_for(chair) == Settings.chair_max_completion_tokens
     assert {c["cap"] for c in client.calls if c["model"] != chair} == {
         Settings.max_completion_tokens}
-
-
-def test_cli_builds_its_client_with_the_configured_ceiling(monkeypatch):
-    """Belt and braces: the client-level default means no call site anywhere —
-    compare, sweep, a future command — can be unbounded by omission."""
-    from council import cli
-    seen = {}
-    class Client:
-        def __init__(self, key, **kw): seen.update(kw)
-        def complete(self, *a, **k): return '{"panel": "decision"}'
-    monkeypatch.setattr(cli, "VeniceClient", Client)
-    monkeypatch.setattr(cli, "get_api_key", lambda: "k")
-    monkeypatch.setattr(cli, "run_panel", lambda *a, **k: [])
-    monkeypatch.setattr(cli, "synthesize",
-                        lambda *a, **k: __import__("council.models", fromlist=["Synthesis"])
-                        .Synthesis(recommendation="r", confidence=5))
-    cli.main(["ask", "hi", "--panel", "decision"])
-    assert seen["max_completion_tokens"] == Settings.max_completion_tokens
-
-
-# ---------- no cap may exceed what the model will accept ------------------
-
-# model_spec.maxCompletionTokens from GET https://api.venice.ai/api/v1/models,
-# fetched 2026-09-11 (catalogue build 20260911.122036). Venice rejects a request
-# whose max_completion_tokens exceeds the model's own ceiling, and a 4xx is not
-# retryable — for a panel seat that is an errored seat, and on the gate path
-# enough errored seats is a fail-closed merge block. Re-fetch and update this
-# snapshot when a seat model changes; never guess it.
-CATALOGUE_MAX_COMPLETION = {
-    "claude-opus-4-8": 128000, "claude-opus-4-7": 128000,
-    "gemini-3-5-flash": 65536, "gemini-3-1-pro-preview": 32768,
-    "openai-gpt-53-codex": 128000, "deepseek-v4-pro": 32768, "grok-4-3": 32000,
-    # The code-review chair. Same 2026-09-11 fetch, as recorded in
-    # docs/chair-bakeoff-design-2026-09-11.md section 3 (not re-fetched on 2026-09-20).
-    "openai-gpt-56-sol": 128000,
-}
-
-
-def test_no_shipped_cap_exceeds_its_model_catalogue_ceiling():
-    from council.config import chair_for
-    settings, panels = load_panels()
-    assert settings.chair_model in CATALOGUE_MAX_COMPLETION
-    assert settings.router_model in CATALOGUE_MAX_COMPLETION
-    for name, panel in panels.items():
-        chair = chair_for(settings, panel)          # a panel may name its own chair
-        assert chair in CATALOGUE_MAX_COMPLETION, (name, chair)
-        for rigor in ("daily", "deep"):
-            b = resolve_budget(settings, panel, rigor)
-            for m in panel.members:
-                assert m.model in CATALOGUE_MAX_COMPLETION, m.model
-                assert b.member(m.name) <= CATALOGUE_MAX_COMPLETION[m.model], \
-                    (name, rigor, m.name, m.model)
-            assert b.chair <= CATALOGUE_MAX_COMPLETION[chair], (name, rigor, chair)
-            assert b.router <= CATALOGUE_MAX_COMPLETION[settings.router_model]

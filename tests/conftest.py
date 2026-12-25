@@ -45,10 +45,6 @@ def _no_live_jev_shadow(tmp_path, monkeypatch):
     # before any transport, and the usage ledger goes to a temp file. A test of the enabled
     # path deletes JEV_DISABLED itself and passes a fake `transport=`.
     monkeypatch.setenv("JEV_DISABLED", "1")
-    # the runner's "wait for the DIEM reset" guard reads Venice's balance and may sleep for an hour
-    monkeypatch.setenv("BACKLOG_REVIEW_WAIT", "off")
-    # ... and its budget loop reads the same balance before every item: never from a test
-    monkeypatch.setenv("BACKLOG_RUN_BALANCE", "off")
     monkeypatch.setenv("JEV_USAGE_LOG", str(tmp_path / "jev-usage.jsonl"))
 
 
@@ -65,17 +61,17 @@ def _no_live_council_jev(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _no_live_council_backup(tmp_path, monkeypatch):
-    """`council ask/review/compare` default to auto, which reads Venice's balance and can start
-    the real claude and codex tools. Every test runs with backup off and its log in a temp
-    file. A test of backup mode sets COUNCIL_BACKUP itself and fakes the edges
-    (tests/test_council_backup_run.py)."""
-    monkeypatch.setenv("COUNCIL_BACKUP", "off")
-    monkeypatch.setenv("COUNCIL_BACKUP_LOG", str(tmp_path / "council-backup-runs.jsonl"))
+def _no_live_council_tools(tmp_path, monkeypatch):
+    """No test may start the real claude or codex tools, which use the owner's plans, or write the
+    live run log. A test that needs a tool passes its own `find` and `run`, or patches both here
+    (tests/test_council_plans_run.py)."""
+    from council import plans
+    monkeypatch.setattr(plans, "find_tool", lambda name, environ: None)
+    monkeypatch.setenv("COUNCIL_LOG", str(tmp_path / "council-runs.jsonl"))
 
 
 class FakeClient:
-    """Stand-in for VeniceClient. Scripted responses keyed by model name,
+    """Stand-in for the council client. Scripted responses keyed by model name,
     or a single default. Records calls for assertions."""
 
     def __init__(self, by_model=None, default=None, raises_for=None):
@@ -95,6 +91,17 @@ class FakeClient:
         if payload is None:
             raise AssertionError(f"FakeClient has no scripted reply for {model}")
         return payload if isinstance(payload, str) else json.dumps(payload)
+
+
+def fake_council_client(monkeypatch, fake):
+    """Make `backlogrun` review through `fake` (a FakeClient): a real RunClient, no tool behind it."""
+    from types import SimpleNamespace
+    from council import plans
+    client = plans.RunClient(SimpleNamespace(
+        available_tools=lambda: ["codex"], out={}, config=plans.PlanConfig(),
+        answer=lambda model, system, user, **kw: (fake.complete(model, system, user, **kw), plans.Route("codex", model))))
+    monkeypatch.setattr(plans, "RunClient", lambda *args, **kw: client)
+    return fake
 
 
 @pytest.fixture

@@ -6,11 +6,11 @@
 
 ## Purpose and authority
 
-**Default mode:** bounded change-producing preparation. At 22:00 UTC (03:00 UTC until 2026-09-21), work eligible open backlog items in isolated `claude/bl-*` worktrees (at most two until the budget-driven loop of 2026-09-25 ships; from then on, while the DIEM balance is at least 1.5, an item can finish before 23:30 UTC, and fewer than 10 sessions ran, see `backlogrun/README.md` § "The budget-driven loop"), review the result (council panel for code, light review for docs-only, Claude at night; see `backlogrun/README.md` § "Review policy"), and leave it `in_review` or `held`. Local cron documentation and host configuration confirm UTC scheduling. Canonical item state is the Notion database "Work" when `BACKLOG_STORE=notion` (since the 2026-12 move; completed and dropped items keep Status Done or Dropped there), or `/home/dev/projects/backlog/backlog.yaml` plus `archive.yaml` when it is `yaml`. All access goes through `backlogstore`.
+**Default mode:** bounded change-producing preparation. At 22:00 UTC (03:00 UTC until 2026-09-21), work eligible open backlog items in isolated `claude/bl-*` worktrees (while an item can finish before 23:30 UTC and fewer than 10 sessions ran, see `backlogrun/README.md` § "The nightly loop"), review the result (council panel for code, light review for docs-only, Claude at night; see `backlogrun/README.md` § "Review policy"), and leave it `in_review` or `held`. Local cron documentation and host configuration confirm UTC scheduling. Canonical item state is the Notion database "Work" when `BACKLOG_STORE=notion` (since the 2026-12 move; completed and dropped items keep Status Done or Dropped there), or `/home/dev/projects/backlog/backlog.yaml` plus `archive.yaml` when it is `yaml`. All access goes through `backlogstore`.
 
 It may create local worktrees and branches, run the scoped agent, write runner records, and transition only still-open items to `in_review` or `held`. It must not push, merge, deploy, send externally except its configured summary, or approve its own work. Human approval under the canonical merge protocol remains the merge authority; `backlog-run approve` is an explicit operator command, not a clock action.
 
-**Secrets, names only:** `VENICE_COUNCIL_KEY` or `VENICE_API_KEY`, `TELEGRAM_BOT_TOKEN`; the runner passes a whitelist environment to the worker.
+**Secrets, names only:** `TELEGRAM_BOT_TOKEN`; the council review uses the Claude and ChatGPT plan logins, no key; the runner passes a whitelist environment to the worker.
 
 ## Success and evidence
 
@@ -38,29 +38,6 @@ Before a session is spent on an item, `backlogrun/gate.py` asks Jev one yes/no q
 An item may say when it must not run yet: a `not_before: YYYY-MM-DD` field, or in its title or prompt one of "NOT BEFORE <date>", "do not run/start/work ... before <date>", "if today is before <date>". `backlogrun.cli.not_before()` reads it, and `plan()` defers the item until that UTC date: it stays `open`, takes no slot, is not shown to the Jev gate, and runs by itself on the day. A deadline ("must be stable before <date>") is not a gate and is ignored. Several gates mean the latest. A date rule that cannot be read (a typo, a day that does not exist) holds the item with a note, because the owner meant to gate it. This is code on purpose: Jev cannot compare dates.
 
 
-## A review waits for the DIEM reset (added 2026-09-21)
-
-The nightly run fires at 22:00 UTC, two hours before Venice's 00:00 UTC DIEM reset, so its
-council reviews spend allowance that would expire. On a day the allowance is already gone a
-review started before the reset is billed in USD (the account is on Venice's paid tier; on
-2026-09-21 DIEM was 0 by mid-afternoon and reviews kept running on the USD balance), or fails
-on a key with USD off. So both council reviewers (`council_review`, `council_docs_review`) first read the balance with the review key
-(`backlogrun/review_budget.py`):
-
-- balance at least 1.5 DIEM: review now.
-- lower, and the reset is at most 2 h 10 min away: sleep until 90 seconds after the reset,
-  then review on the new day's allowance. One wait, never a loop.
-- lower, and the reset is further away (a hand run in the afternoon): review now and let it
-  report what it finds.
-- the balance cannot be read: review now. The guard never blocks a review it cannot help.
-
-The runner holds its lock while it waits, so the `diem` drain keeps its `[reserve]`, and any
-other `backlog-run` command that needs the lock (`approve`, `hold`, `reopen`) exits 75 until the
-wait ends: at most from 21:50 UTC to 00:02 UTC. An unreadable balance is logged by type. A wait
-eats into the run's 3-hour deadline: on an empty-balance night the second item is usually
-deferred to the next night. `BACKLOG_REVIEW_WAIT=off` turns the guard off; the test suite
-runs with it off (`tests/conftest.py`), so no test reads the balance or sleeps.
-
 ## Review each item, sized to risk (added 2026-09-28)
 
 The safety contract's "council-review each item" is now "review each item: council panel for
@@ -73,8 +50,8 @@ every round is a full review. Full rules: `backlogrun/README.md` § "Review poli
   folder; no script, config, agent instruction file, dot folder or cron text):
   - 22:00-07:00 UTC: a fresh read-only Claude session (`claude -p --model claude-opus-5-5
     --effort high --tools ""`, no MCP servers, scrubbed environment). It spends the owner's
-    Claude plan, not DIEM, and has no tools that could write.
-  - otherwise: the council `spec-review` panel cut to its cheapest seat, which also chairs.
+    Claude plan and has no tools that could write.
+  - otherwise: the council `spec-review` panel cut to its first seat, which also chairs.
 - **Severity gate**: only a blocking/serious finding (chair-blocking, high/critical severity, or
   a verified correctness/security defect) makes readiness "Changes requested". Minor points
   make it "Ready with follow-ups" and are saved on the item as `follow_ups`.

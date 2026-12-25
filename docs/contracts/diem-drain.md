@@ -1,6 +1,6 @@
 # DIEM checkpoint drain
 
-> **Status 2026-12-15:** **Off, by Rex's choice.** Rex now holds 7 DIEM, about 7 a day, so there is no spare allowance to drain. The four cron lines are commented out with `# OFF 2026-12-15 (Rex):` in front; a copy of the crontab from before is in `~/projects/workos/.workos/backups/crontab-2026-12-15-before-diem-off.txt`. To turn it back on, remove that prefix from the four lines. Everything below describes the job when it runs.
+> **Status 2026-12-25:** **Retired.** The `diem` package and command are removed: this setup no longer uses the paid API whose credit they spent. The four cron lines were off since 2026-12-15. The rest of this page is history.
 
 > **Status 2026-12-02:** **Active.** The VM's clock is `Europe/Lisbon`, not UTC. Each checkpoint's cron line fires at both possible local hours, and a `date -u` guard lets only one through, so it still runs at 08:00, 21:00, 23:00 and 23:40 UTC all year. Where the text below says the host confirms UTC scheduling, that is out of date.
 

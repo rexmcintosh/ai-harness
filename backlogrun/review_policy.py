@@ -83,26 +83,6 @@ def choose_reviewer(kind: str, now: datetime) -> tuple[str, str]:
                                    f"{NIGHT_START:02d}:00-{NIGHT_END:02d}:00 UTC Claude window")
 
 
-def cheapest_seat(members: list, price=None):
-    """The panel member whose model costs least per input+output token. Members without a
-    known price rank last; ties keep panel order. `price(model)` -> {'input','output'} | None."""
-    if not members:
-        raise ValueError("panel has no members")
-    if price is None:
-        try:
-            from venice_usage.pricing import price_row as price
-        except Exception:  # noqa: BLE001 - no price table: keep panel order
-            return members[0]
-
-    def cost(member):
-        row = price(member.model)
-        try:
-            return (0, float(row["input"]) + float(row["output"]))
-        except (TypeError, KeyError, ValueError):
-            return (1, 0.0)
-    return min(members, key=cost)
-
-
 # The chair or reviewer is asked for this next to required_changes. Kept here so the
 # council and Claude paths ask for the same thing.
 CLASSIFY_INSTRUCTION = (

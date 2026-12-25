@@ -113,6 +113,8 @@ def render_sweep(path: str, rep: SweepReport) -> str:
         out += ["_No findings above the confidence gate._", ""]
     out += [f"---", f"Coverage: scanned {rep.chunks_scanned} file(s); "
             f"{rep.dropped} eligible file(s) dropped by the chunk cap."]
+    if rep.unread:
+        out.append(f"**NOT reviewed** (the seats failed): {', '.join(rep.unread)}")
     out += _sweep_jev_note(rep)
     return "\n".join(out)
 
@@ -151,24 +153,30 @@ def render_combined(sections, *, rigor: str = "daily") -> str:
     return "\n".join(out)
 
 
-def render_backup_banner(report, fmt: str = "md") -> str:
-    """The first thing in a backup report, whatever the format: why it ran here, how little model
-    spread it really had, and which seat ran on what. Printed above the council's own output, so
-    everything that reads a saved review below it still reads what it always read."""
+def render_run_banner(report, fmt: str = "md") -> str:
+    """The first thing in every report, whatever the format: which seat ran on what, how much model
+    spread it really had, and whether it is a usable result. A run in which one plan was out says so in
+    its first line. Printed above the council's own output, so everything that reads a saved review below it
+    still reads what it always read."""
     used = ", ".join(report.families) or "none"
-    outcome = (f"Result: INCOMPLETE: {report.incomplete}. This is not a passed review." if report.incomplete
-               else "Merge rule: a complete backup run counts as a council review (owner decision 2026-11-04).")
-    lines = [f"Why: {report.why}.",
-             "Model spread: the backup tools cover 2 model families (Claude and OpenAI) rather than the "
-             f"usual 5. Answers in this run came from {len(report.families)}: {used}.",
-             outcome,
-             "Seats:"]
+    if report.incomplete:
+        title = "COUNCIL RUN INCOMPLETE"
+    elif report.out:
+        title = "COUNCIL RUN, REDUCED PANEL"
+    else:
+        title = "Council run"
+    lines = [f"Out: {why}. Its calls went to the other plan." for _tool, why in sorted(report.out.items())]
+    lines += [f"Model families that answered: {len(report.families)} ({used}).",
+              f"Result: INCOMPLETE: {report.incomplete}. This is not a passed review." if report.incomplete
+              else "Result: complete. It counts as a council review.",
+              "Seats:"]
     seats = [f"{row.label}: {row.where}{' (failed)' if row.failed else ''}" for row in report.rows]
     if fmt == "md":
-        return "\n".join(["> **⚠️ BACKUP MODE**", ">"] + [f"> {line}  " for line in lines]
+        mark = "⚠️ " if report.incomplete or report.out else ""
+        return "\n".join([f"> **{mark}{title}**", ">"] + [f"> {line}  " for line in lines]
                          + [f"> - {seat}" for seat in seats])
     rule = "=" * 60
-    return "\n".join([f"=== BACKUP MODE {rule[16:]}"] + lines + [f"  {seat}" for seat in seats] + [rule])
+    return "\n".join([f"=== {title} {rule[len(title) + 5:]}"] + lines + [f"  {seat}" for seat in seats] + [rule])
 
 
 JEV_SHADOW_TITLE = "### Jev shadow signals (display only; not used by the chair or the gate)"

@@ -1,7 +1,7 @@
 # council
 
-A multi-model Venice AI council. Fan a question/artifact out to a panel of
-personas — each backed by a *different* model family — then a "chair" model
+A multi-model council that runs on the owner's Claude and ChatGPT plans, through the `claude` and
+`codex` command-line tools. Fan a question/artifact out to a panel of personas, then a "chair" model
 synthesizes a recommendation with typed disagreements. Members answer in
 parallel, blind to each other, so their agreement is meaningful.
 
@@ -9,10 +9,9 @@ parallel, blind to each other, so their agreement is meaningful.
 
     pipx install .            # from this repo (recommended)
     # or: pip install -e .
-    cp .env.example .env      # add your VENICE_API_KEY
 
-`council ask` / `council review` read `VENICE_API_KEY` from the environment
-(or a `.env` you've sourced). `council panels` needs no key.
+There is no API key. It needs `claude` (logged in with `claude auth login`) and `codex` (logged in with
+`codex login`) on this machine, each on its plan. One of the two is enough for a reduced panel.
 
 ## Use
 
@@ -31,14 +30,8 @@ Flags: `--panel NAME` (skip the router), `--rigor daily|deep` (noise gate),
 
 `council compare` is the *selection* half of "throw N models at it": you generate N
 candidate solutions however you like, then the panel ranks them and the chair picks a
-winner + says what to graft from the runners-up. The end-to-end loop for a single
-self-contained prompt:
-
-    council/scripts/parallel-attempts.sh "Write a retry decorator with backoff"
-
-generates K candidates across K Venice models in parallel and pipes them to `compare`.
-For repo-wide code building, generate candidates with `claude` / parallel git worktrees
-instead, then `council compare` the results.
+winner + says what to graft from the runners-up. Generate the candidates with `claude`, `codex` or
+parallel git worktrees, then `council compare` the results.
 
 ## sweep — autonomous security research
 
@@ -47,21 +40,22 @@ by chunk, **dedups** findings, **gates** by confidence (critical always kept), s
 worst-first, and has the chair write a phone-glanceable summary. It is deliberately
 **bounded** — `--max-chunks` caps coverage and the report states how many files were
 dropped, so it never silently claims to have scanned everything. It reports; it opens
-nothing. `council/scripts/security-sweep.sh` is the scheduled runner (Telegram summary).
+nothing. Each chunk is a whole panel run on the plans, so the default is 10 chunks. When both plans run
+out during a sweep, the report says INCOMPLETE and the command exits 3. Nothing schedules a sweep.
 
 ## Panels
 
-`code-review` · `decision` · `brainstorm` · `red-team`. Seats are spread across
-model families (OpenAI / DeepSeek / xAI / Google / Claude) — different families
-disagree differently, and the Adversary is always a non-Claude model for genuine
-independence. Edit `council/panels.toml` (or drop a `~/.config/council/panels.toml`
-override) to change personas/models or add seats.
+`code-review` · `decision` · `brainstorm` · `red-team`. Two model families answer (OpenAI and
+Claude), and the Adversary is always a non-Claude model for genuine independence, because most
+changes here are written by Claude. `code-review` runs all three seats and its chair on Codex. Edit `council/panels.toml` (or drop a `~/.config/council/panels.toml`
+override) to change personas/models or add seats. A personal file from before 0.7 needs the chair names
+`claude-chair` and `codex-chair`: an old chair name is answered by the ordinary seat model.
 
 **The chair, per panel.** `[settings] chair_model` is the chair for every panel. A panel
 can name its own with `chair_model = "..."` under `[panels.<name>]`, and that model then
 synthesizes every run of that panel: `ask`, `review`, `compare`, `sweep`, the backlog
 runner's review, and that panel's slice of `run_pr_review`. A panel that names none uses
-the global chair. Today only `code-review` names one (`openai-gpt-56-sol`). The evidence,
+the global chair. Today only `code-review` names one (`codex-chair`). The evidence,
 the scope and the rollback are in `docs/council-chair-decision-2026-09-20.md`.
 
 ## Rigor (the noise gate)
@@ -74,13 +68,13 @@ The gate is presentation-only — the chair always sees the full set.
 
 ## Merge gate (PR review)
 
-`run_pr_review` (used by `setup/templates/venice_review.py`) splits a PR diff into a
+`run_pr_review` (a library entry point for a pull-request front-end; none runs today) splits a PR diff into a
 **code** slice (gated) and a **doc** slice (advisory). What blocks a merge is decided
 by `council.gate`, not by any single panelist:
 
 - **Chair-arbitrated + grounded.** Only findings the chair lists in `blocking_findings`
   block. The chair sees the full contents of the changed files (passed as `file_context`
-  by the shim) and is told to **drop** any finding the code refutes — so "X used before
+  by the caller) and is told to **drop** any finding the code refutes — so "X used before
   declaration" when X is declared, or "no engines pin" when `package.json` has one, no
   longer fails the build. A raw panelist finding can no longer gate on its own.
 - **Blast-radius tiered.** `risk_tier` puts production source on the `full` bar
@@ -88,77 +82,54 @@ by `council.gate`, not by any single panelist:
   `reduced` bar (`critical` or `high`, each only at confidence ≥ 8). The bar decides what is
   *eligible*; the chair still has to confirm it against the code. High-risk segments
   (auth/payment/…) force `full`. Decision record: `docs/council-gate-policy-2026-09-18.md`.
-- **Deterministic + fail-closed.** The shim runs the gate at temperature 0. A genuine
-  chair/panel outage still fails closed; `COUNCIL_ENFORCE=0` makes findings advisory.
+- **Fail-closed.** A genuine chair/panel outage is `unavailable`, never a pass.
 
 See `docs/council-audit-2026-06-25.md` for the failure modes this replaced.
 
-## Backup mode
+## The plans: who answers, and what happens at a limit
 
-When Venice's free daily credits (DIEM) are gone, `council ask`, `review` and `compare` run the
-same panel, chair and gate through the owner's Claude and ChatGPT plans, using the `claude` and
-`codex` command-line tools. No extra vendor and no API key. A complete backup run counts as a
-council review for merges, provided its report shows the banner (owner decision 2026-11-04).
-Flags, models, measurements and limits: `docs/council-backup-mode-2026-11-04.md`.
+`[settings.plans]` in `panels.toml` maps each seat, chair and router name to a tool, a model, an effort
+and a timeout, plus a `fallback` on the other plan. `tests/test_council_plans_run.py` walks every panel
+and fails on a missing route or a Claude Adversary.
 
-    COUNCIL_BACKUP=auto    # default for ask / review / compare
-    COUNCIL_BACKUP=force   # backup now, whatever the balance; needs no Venice key
-    COUNCIL_BACKUP=off     # Venice only, as before; the deliberate way to pay (not for `sweep`)
+**One plan is out.** That means: its limit is reached, or its tool is missing, or its login is not the
+plan. The call that found out runs again on the fallback, and later calls in the same run go straight
+there. Answers already given stay. The report then starts with `COUNCIL RUN, REDUCED PANEL`, names the
+plan that is out and why, and lists the model that really answered for each seat. A complete reduced run
+still counts as a council review. With Codex out that means Claude alone reviews, the Adversary
+included, so read it with that in mind.
 
-**When it switches (`auto`).** Before the run, if this key's DIEM is under `diem_floor` (3 since 2026-12-15, when Rex's
-allowance fell to about 7 DIEM a day; it was 0.5). A key
-with a USD limit gets no error at DIEM 0, it just starts spending, so reacting to errors is not
-enough, and the balance is read again every 30 seconds during the run. During the run, on the first
-HTTP 402: that seat re-runs on the backup, the rest of the run follows, and seats that already
-answered on Venice keep their answers. Nothing else switches: 401, 429, 5xx, timeouts and bad-model
-errors behave as they always did.
+**Nothing else changes the model.** A timeout, a refused reply, a broken reply or a child that is not
+isolated is a failed seat.
 
-**How far that protects money.** Only a key whose USD limit is 0 is a hard stop, because it gets the
-402. On a key with a USD limit, a run can start new calls past the floor for up to 30 seconds, and
-calls already in flight finish. If the balance cannot be read, the run stays on Venice (owner's
-rule), and such a key can pay until a later read works or its limit is hit.
+**Both plans are out.** Every call fails, and the run is incomplete.
 
-**What you see.** A `BACKUP MODE` banner at the very top in `md` and `term`: why, when credits
-reset, how many model families really answered, and which seat ran on which tool and model. One
-line on stderr at the moment of the switch. The raw panel names the model that really answered.
+**Exit codes.** 0 is a usable result. 3 is `INCOMPLETE`: every seat failed, at least half failed (the bar
+`run_pr_review` fails closed on), the chair failed, or neither tool was found. 2 is a usage error.
 
-**Exit codes.** A run that stays on Venice exits as it always did. A backup run exits 3, never 0,
-when every seat failed, at least half failed (the bar `run_pr_review` fails closed on), the chair
-failed, or neither tool can be found. It never falls back to paying.
+**What you see.** A banner at the very top in `md` and `term`: the plan state, how many model families
+answered, whether the run counts, and which seat ran on which tool and model.
 
-**Where it never runs.**
-- `council sweep` is Venice credits or nothing. With credits out, or a balance it cannot read, it
-  exits 3 and does not start, in every `COUNCIL_BACKUP` mode, so `off` cannot make a sweep pay on
-  purpose. During a sweep the balance is read every 30 seconds: under the floor, a failed read or an
-  HTTP 402 stops further calls, marks the report incomplete and exits 3.
-- Python entry points never reach it: `run_pr_review`, the CI shim, `backlog-run` and `diem` build
-  their own `VeniceClient`. A `COUNCIL_BACKUP` variable does not change them.
-- The diem drain, `backlog-run` sessions, `security-sweep.sh` and `parallel-attempts.sh` set
-  `COUNCIL_BACKUP=off` for any `council` they start. A new unattended script must do the same: it
-  would otherwise default to `auto` and spend the plans.
-
-**What differs from Venice.**
-- The model spread: at most 2 families (Claude and OpenAI) rather than 5. Today `code-review` maps
-  to Codex for all three seats and the chair, so a backup code review is 1 family.
-- `temperature` and `max_completion_tokens` have no equivalent on these tools. The cap is accepted
-  and ignored, and neither is faked.
-- Plan limits are not credits. `plan limit reached` shows as a seat failure.
-
-**Seat map.** Data, under `[settings.backup]` in `panels.toml`. `tests/test_council_backup_run.py`
-walks every panel, seat, chair and router, and fails on a missing route or a Claude Adversary.
+**Limits of these tools.** `temperature` and `max_completion_tokens` have no equivalent on them. The cap
+is accepted and not used.
 
 **Isolation.** A child has no tools, MCP servers, hooks, plugins, project or memory files, or saved
 session, and an environment built from an allow list. The login is checked before the first model
 call of each tool, each run: a login that is not the plan is not used. Codex's prompt is previewed
 once per model per run, and Claude's reply carries its own setup. Either way a child that is not
-isolated is refused. These checks fail closed, so a tool update can stop backup mode outright, with
-the reason in the message. After updating `claude` or `codex`, run the live proof:
+isolated is refused. These checks fail closed, so a tool update can stop a run outright, with the
+reason in the message. After updating `claude` or `codex`, run the live proof:
 
-    COUNCIL_BACKUP_LIVE=1 python3 -m pytest tests/test_council_backup_live.py -q
+    COUNCIL_LIVE=1 python3 -m pytest tests/test_council_plans_live.py -q
 
-**Log.** `~/.local/state/council/backup-runs.jsonl`: time, trigger (`diem`, `402`, `force`), panel,
-seat-to-tool map, ok and failed counts. No prompts, diffs or keys. Backup calls never reach the
-Venice usage ledger.
+Flags, models and measurements: `docs/council-backup-mode-2026-11-04.md`, written when this route was
+the backup.
+
+**Log.** `~/.local/state/council/runs.jsonl` (`COUNCIL_LOG` moves it): time, command, panel, seat-to-tool
+map, ok and failed counts, plans that were out. No prompts, diffs or keys.
+
+**History.** Until 2026-12-25 council ran on a paid API with these plans as its backup. The variable
+`COUNCIL_BACKUP` from that time has no effect.
 
 ## Jev shadow signals (display only)
 
@@ -177,13 +148,8 @@ call and byte-identical output. Text on stdin, or a diff saved outside any repos
 judged by the working directory's repository alone. Details, the data rule and what
 is deliberately not built: `docs/council-jev-shadow-2026-09-19.md`.
 
-## Secret
-
-`VENICE_API_KEY` from the environment / `.env`. Never commit it.
-
 ## Architecture
 
-Pure Python (`requests` + `concurrent.futures`), no agent framework.
+Pure Python (`subprocess` + `concurrent.futures`), no agent framework.
 `engine.run_panel` fans out → `synthesize` (the chair) → `render`
-(synthesis-on-top, raw panel below). The PR reviewer
-(`setup/templates/venice_review.py`) is a thin front-end on the same engine.
+(synthesis-on-top, raw panel below).

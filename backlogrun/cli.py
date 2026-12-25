@@ -9,7 +9,7 @@ human's morning review.
 
 Subcommands:
   work      nightly: pick open items (oldest first), work each, review, mark; keeps going
-            while the DIEM balance, the UTC stop time and the session cap allow.
+            while the UTC stop time and the session cap allow.
   rework    continue one held/in_review item on its existing reviewed branch.
   report    write + print the morning report (numbered, for approve/drop by number).
   list      one line per active item.
@@ -35,14 +35,14 @@ Safety contract (~/projects/backlog/README.md), enforced here and tagged C1..C4:
   C3 Every worked diff is reviewed, sized to its risk (backlogrun/review_policy.py): code
      gets the council code-review panel (in-process, same panel as `council review
      --diff`); a docs-only diff gets a light review, a tool-less Claude session at
-     22:00-07:00 UTC, else the spec-review panel's cheapest seat. Only blocking or serious
+     22:00-07:00 UTC, else the spec-review panel's first seat. Only blocking or serious
      findings send an item back; minor ones become follow-ups. After 3 review rounds the
      owner decides. The verdict, the reviewer and why — or the review failure — is
      recorded on the item.
   C4 `work` moves open -> in_review | held. `rework` moves the same held/in_review item
      back to reviewed or held state without changing merge authority.
 Also: fail closed per item (one failure never aborts the batch); bounded (session cap,
-DIEM floor, UTC stop time, per-item timeout + budget, global deadline); one run at a time (flock); backlog.yaml is
+UTC stop time, per-item timeout + budget, global deadline); one run at a time (flock); backlog.yaml is
 re-read under feedback-sync's lock directory immediately before every write, so a
 session-long stale copy can never clobber items appended meanwhile.
 """
@@ -51,7 +51,6 @@ from __future__ import annotations
 import argparse
 import fcntl
 import json
-import math
 import os
 import re
 import shutil
@@ -69,9 +68,7 @@ import yaml
 from sessiongc.cli import GitError, default_branch_ref, git, git_ok, parse_worktrees
 from backlogrun import gate as gate_mod
 from backlogrun import readiness
-from backlogrun import review_budget
 from backlogrun import review_policy
-from backlogrun.venice_keys import VeniceKeyError, load_key as load_venice_key
 
 HOME = os.path.expanduser("~")
 PROJECTS = os.path.join(HOME, "projects")
@@ -109,6 +106,9 @@ DENY_RULES = [
     # The shared backlog (Notion since 2026-12) changes only through trusted callers.
     # `backlog` also refuses writes itself when BACKLOG_RUN=1.
     "Bash(backlog *)", "Bash(*/bin/backlog *)",
+    # The runner reviews the work itself; a worker must not spend the plans on its own councils.
+    # `council` also refuses to run when BACKLOG_RUN=1.
+    "Bash(council *)", "Bash(*/bin/council *)",
 ]
 
 # ----------------------------------------------------------------------------- config
@@ -136,9 +136,8 @@ class Config:
     budget_usd: float = 20.0
     item_timeout: int = 3600          # the kill limit for one session
     deadline: int = 7 * 3600          # backstop for the whole run; the stop time normally ends it
-    max_items: int = 10               # nightly Claude-session cap (Claude Max plan limits, not DIEM)
-    diem_floor: float = 1.5           # take another item only while the DIEM balance is at least this
-    stop_utc: str | None = "23:30"    # start no item that cannot finish by then (DIEM resets 00:00 UTC)
+    max_items: int = 10               # nightly Claude-session cap (protects the Claude plan limits)
+    stop_utc: str | None = "23:30"    # start no item that cannot finish by then
     item_estimate: int = 20 * 60      # what one item usually takes, for the stop-time check
     keep_worktree: bool = False
     extra: dict = field(default_factory=dict)
@@ -676,7 +675,6 @@ def scrubbed_env(repo: str, extra_path: list[str] | None = None) -> dict:
         "LANG": os.environ.get("LANG", "C.UTF-8"), "LC_ALL": os.environ.get("LC_ALL", ""), "TERM": "dumb",
         "SHELL": os.environ.get("SHELL", "/bin/bash"), "TZ": os.environ.get("TZ", "UTC"),
         "BACKLOG_RUN": "1", "CI": "1",
-        "COUNCIL_BACKUP": "off",       # an unattended session never spends the owner's plans on a council
     }
     env = {k: v for k, v in env.items() if v}
     parts = list(extra_path or [])
@@ -956,28 +954,21 @@ def _council_panel_review(cfg: Config, diff_text: str, *, item_id: str, repo: st
         from council.config import chair_for, load_panels, truncate
         from council.engine import run_panel
         from council.models import Panel
-        from council.render import render_markdown
+        from council.render import render_markdown, render_run_banner
         from council.synthesize import synthesize
         from council.prompts import REVIEW_SYNTH_OUTPUT
-        from council.venice import VeniceClient
+        from council import plans
         settings, panels = load_panels(None)
-        try:
-            key = load_venice_key("review", env_path=cfg.env_file)
-        except VeniceKeyError as exc:
-            return {"ok": False, "summary": f"REVIEW FAILED: {exc}", "markdown": ""}
-        # The run fires two hours before the DIEM reset. On a day the allowance is already
-        # spent, wait for the reset rather than record a review that was bound to fail.
-        from backlogrun import review_budget
-        if review_budget.enabled():
-            review_budget.wait_for_review_budget(
-                balance=lambda: review_budget.venice_balance(key), log=print)
-        client = VeniceClient(key, timeout=settings.timeout)
+        client = plans.RunClient(plans.PlanClient(plans.PlanConfig.from_settings(settings)), command="backlog-run")
+        problem = client.prepare()
+        if problem:
+            return {"ok": False, "summary": f"REVIEW FAILED: {problem}", "markdown": ""}
         panel = panels[panel_name]
         chair = chair_for(settings, panel)
         if single_seat:
-            # The light docs review: the panel's cheapest seat, which also chairs, so a
-            # docs-only item costs two cheap calls instead of a full panel and a big chair.
-            seat = review_policy.cheapest_seat(panel.members)
+            # The light docs review: the panel's first seat, which also chairs, so a
+            # docs-only item costs two mid-tier calls instead of a full panel and a big chair.
+            seat = panel.members[0]
             panel = Panel(panel.name, panel.description, [seat], default_rigor=panel.default_rigor,
                           max_completion_tokens=panel.max_completion_tokens,
                           chair_max_completion_tokens=panel.chair_max_completion_tokens,
@@ -986,23 +977,26 @@ def _council_panel_review(cfg: Config, diff_text: str, *, item_id: str, repo: st
         full_ctx = f"Review this:\n\n{diff_text}"
         ctx = truncate(full_ctx, settings.byte_cap)
         results = run_panel(panel, ctx, client, task_type="chat")
-        syn = synthesize(ctx, results, client, chair_model=chair, task_type="chat",
-                         system=REVIEW_SYNTH_OUTPUT + REVIEW_STATUS_SYSTEM
-                         + review_policy.CLASSIFY_INSTRUCTION)
-        md = render_markdown(ctx[:120], syn, results, rigor=panel.default_rigor)
-        if syn.raw_response:
-            md += "\n\n### Raw chair response (including any malformed fields)\n\n```json\n" + syn.raw_response + "\n```\n"
-        rec = re.sub(r"\s+", " ", (syn.recommendation or "").strip())
-        blocking = len(getattr(syn, "blocking_findings", []) or [])
-        summary = (f"{today().isoformat()} {label} (Venice panel): {rec}"
-                   f" — confidence {syn.confidence}/10" + (f"; {blocking} blocking" if blocking else ""))
-        errors = [f"{r.member}: {r.error}" for r in results if r.error]
-        if syn.error:
-            errors.append(f"synthesis unavailable: {syn.error}")
         complete_panel = (bool(panel.members)
                           and sorted((r.member, r.model) for r in results)
                           == sorted((m.name, m.model) for m in panel.members)
                           and all(r.stance in ("approve", "concerns", "oppose") for r in results))
+        client.relabel(panel, results)       # from here on: the model that really answered
+        syn = synthesize(ctx, results, client, chair_model=chair, task_type="chat",
+                         system=REVIEW_SYNTH_OUTPUT + REVIEW_STATUS_SYSTEM
+                         + review_policy.CLASSIFY_INSTRUCTION)
+        report = client.report(panel, results, chair_model=chair, chair_error=syn.error)
+        client.finish(report)                # the run log; the verdict below has its own failure rules
+        md = render_run_banner(report) + "\n\n" + render_markdown(ctx[:120], syn, results, rigor=panel.default_rigor)
+        if syn.raw_response:
+            md += "\n\n### Raw chair response (including any malformed fields)\n\n```json\n" + syn.raw_response + "\n```\n"
+        rec = re.sub(r"\s+", " ", (syn.recommendation or "").strip())
+        blocking = len(getattr(syn, "blocking_findings", []) or [])
+        summary = (f"{today().isoformat()} {label}: {rec}"
+                   f" — confidence {syn.confidence}/10" + (f"; {blocking} blocking" if blocking else ""))
+        errors = [f"{r.member}: {r.error}" for r in results if r.error]
+        if syn.error:
+            errors.append(f"synthesis unavailable: {syn.error}")
         status = syn.review_status if syn.required_changes is not None else "unknown"
         serious, minor = _gated(syn)
         if status == "changes_requested" and not serious:
@@ -1042,7 +1036,7 @@ council_review.review_label = review_policy.REVIEWER_CODE
 
 
 def council_docs_review(cfg: Config, diff_text: str, *, item_id: str, repo: str | None = None) -> dict:
-    """C3 for a docs-only diff by day: the spec-review panel's cheapest seat, which also chairs."""
+    """C3 for a docs-only diff by day: the spec-review panel's first seat, which also chairs."""
     return _council_panel_review(cfg, diff_text, item_id=item_id, repo=None,
                                  panel_name="spec-review", single_seat=True,
                                  label="council spec-review, one seat (docs)")
@@ -1637,26 +1631,9 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def read_diem_balance(cfg: Config, *, log=print) -> float | None:
-    """The Venice DIEM balance, read like the review guard reads it (review key, the drain's
-    client). None when it cannot be read: the night then runs on the session cap alone."""
-    if os.environ.get("BACKLOG_RUN_BALANCE", "on").strip().lower() in ("off", "0", "false", "no"):
-        log("  DIEM balance check is off (BACKLOG_RUN_BALANCE); the session cap bounds the night")
-        return None
-    try:
-        have = float(review_budget.venice_balance(load_venice_key("review", env_path=cfg.env_file)))
-        if not math.isfinite(have):
-            raise ValueError("balance is not a finite number")
-        return have
-    except Exception as exc:    # noqa: BLE001 - an unreadable balance must not stop the night
-        # The type only: an HTTP error message can carry the key.
-        log(f"  DIEM balance not readable ({type(exc).__name__}); falling back to the session cap ({cfg.max_items})")
-        return None
-
-
 def stop_moment(cfg: Config, started: datetime) -> datetime | None:
-    """The run's stop time, fixed on the day the run started. A review that waits past the
-    00:00 reset therefore ends the night instead of starting another one."""
+    """The run's stop time, fixed on the day the run started. A review that runs past
+    midnight therefore ends the night instead of starting another one."""
     stop_utc = normalize_stop_utc(cfg.stop_utc)
     if stop_utc is None:
         return None
@@ -1666,8 +1643,8 @@ def stop_moment(cfg: Config, started: datetime) -> datetime | None:
 
 def validate_budget_config(cfg: Config) -> None:
     """Refuse loop settings that would silently switch off a safety check: a zero or negative
-    --item-estimate passes the stop-time check at any hour, a NaN --diem-floor passes the
-    balance check at any balance, and --max-items must allow at least one session.
+    --item-estimate passes the stop-time check at any hour, and --max-items must allow at
+    least one session.
     Stores stop_utc in the form --stop-utc gives (None or HH:MM). Raises ValueError naming the flag."""
     def is_int(v) -> bool:
         return isinstance(v, int) and not isinstance(v, bool)
@@ -1675,9 +1652,6 @@ def validate_budget_config(cfg: Config) -> None:
         raise ValueError(f"--item-estimate (item_estimate) must be a positive integer of seconds, not {cfg.item_estimate!r}")
     if not (is_int(cfg.max_items) and cfg.max_items > 0):
         raise ValueError(f"--max-items (max_items) must be a positive integer, not {cfg.max_items!r}")
-    f = cfg.diem_floor
-    if not ((is_int(f) or isinstance(f, float)) and math.isfinite(f) and f >= 0):
-        raise ValueError(f"--diem-floor (diem_floor) must be a finite number of at least 0, not {f!r}")
     cfg.stop_utc = normalize_stop_utc(cfg.stop_utc)
 
 
@@ -1694,33 +1668,24 @@ def normalize_stop_utc(value) -> str | None:
     raise ValueError(f"--stop-utc (stop_utc) must be HH:MM in UTC or off, not {value!r}") from None
 
 
-def budget_stop(cfg: Config, *, worked: int, now: datetime, stop: datetime | None, balance) -> str | None:
-    """Why the loop takes no more items, or None to take the next one. `balance()` returns the
-    DIEM balance or None (unreadable); it is only called when the cap and the clock allow."""
+def budget_stop(cfg: Config, *, worked: int, now: datetime, stop: datetime | None) -> str | None:
+    """Why the loop takes no more items, or None to take the next one."""
     if worked >= cfg.max_items:
         return f"session cap: {cfg.max_items} Claude session(s) tonight (--max-items)"
     if stop is not None and now + timedelta(seconds=cfg.item_estimate) > stop:
         return (f"stop time: an item takes about {cfg.item_estimate // 60} min "
                 f"and the run stops at {stop:%H:%M} UTC")
-    have = balance()
-    if have is not None and have < cfg.diem_floor:
-        return f"DIEM balance {have:.2f} is below the floor {cfg.diem_floor:g} (one council review with margin)"
     return None
 
 
 def _dry_run_budget(cfg: Config, planned: list[Planned]) -> None:
     now = _utc_now()
     stop = stop_moment(cfg, now)
-    have = read_diem_balance(cfg)
-    shown = "unreadable (the cap bounds the night)" if have is None else f"{have:.2f}"
-    print(f"  budget: DIEM balance {shown}, floor {cfg.diem_floor:g}; "
-          f"stop {stop:%H:%M} UTC" if stop else f"  budget: DIEM balance {shown}, floor {cfg.diem_floor:g}; no stop time", end="")
+    print("  budget: " + (f"stop {stop:%H:%M} UTC" if stop else "no stop time"), end="")
     print(f"; about {cfg.item_estimate // 60} min per item; cap {cfg.max_items} session(s)")
     n = sum(1 for p in planned if p.action == "work")
-    # The balance is taken as it is now; each council review spends about 0.5 to 1 DIEM of it.
     for i in range(n + 1):
-        why = budget_stop(cfg, worked=i, now=now + timedelta(seconds=i * cfg.item_estimate),
-                          stop=stop, balance=lambda: have)
+        why = budget_stop(cfg, worked=i, now=now + timedelta(seconds=i * cfg.item_estimate), stop=stop)
         if why and i < n:
             print(f"  loop would stop after {i} item(s): {why}")
             return
@@ -1782,8 +1747,7 @@ def cmd_work(args, cfg: Config) -> int:
                 results.append({"id": iid, "status": "open", "note": "usage limit hit earlier tonight", "deferred": True})
                 continue
             if not stopped:
-                stopped = budget_stop(cfg, worked=worked, now=_utc_now(), stop=stop,
-                                      balance=lambda: read_diem_balance(cfg)) or ""
+                stopped = budget_stop(cfg, worked=worked, now=_utc_now(), stop=stop) or ""
                 if stopped:
                     print(f"- STOP  {stopped}")
             if stopped:
@@ -2313,17 +2277,6 @@ def _positive_int(value: str) -> int:
     return n
 
 
-def _diem_floor(value: str) -> float:
-    """argparse type for --diem-floor: a finite number of at least 0 (no nan, no inf)."""
-    try:
-        f = float(value)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"must be a number of at least 0, not {value!r}") from None
-    if not math.isfinite(f) or f < 0:
-        raise argparse.ArgumentTypeError(f"must be a finite number of at least 0, not {value!r}")
-    return f
-
-
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="backlog-run", description=__doc__.splitlines()[0])
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -2331,9 +2284,7 @@ def build_parser() -> argparse.ArgumentParser:
     w = sub.add_parser("work", help="work open items unattended (nightly)")
     w.add_argument("--dry-run", action="store_true", help="show the plan; change nothing")
     w.add_argument("--max-items", type=_positive_int, default=None,
-                   help="nightly Claude-session cap; protects the Claude plan limits, not DIEM (default 10)")
-    w.add_argument("--diem-floor", type=_diem_floor, default=None,
-                   help="take another item only while the Venice DIEM balance is at least this (default 1.5)")
+                   help="nightly Claude-session cap; protects the Claude plan limits (default 10)")
     w.add_argument("--stop-utc", type=_stop_utc, default=None,
                    help="HH:MM UTC: start no item that cannot finish by then, or 'off' (default 23:30)")
     w.add_argument("--item-estimate", type=_positive_int, default=None,
@@ -2402,8 +2353,6 @@ def main(argv=None) -> int:
             cfg.item_timeout = args.item_timeout
         if getattr(args, "deadline", None) is not None:
             cfg.deadline = args.deadline
-        if getattr(args, "diem_floor", None) is not None:
-            cfg.diem_floor = args.diem_floor
         if getattr(args, "stop_utc", None) is not None:
             cfg.stop_utc = args.stop_utc or None
         if getattr(args, "item_estimate", None) is not None:

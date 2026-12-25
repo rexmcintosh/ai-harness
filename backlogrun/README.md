@@ -1,8 +1,7 @@
 # backlog-run
 
 The 3am backlog runner and the morning-review tool for `~/projects/backlog`. (The name is from its
-first schedule. Since 2026-09-21 cron fires it at 22:00 UTC, two hours before the DIEM reset. The
-budget-driven loop below is built to start at 18:00 UTC instead; see [Cron](#cron).)
+first schedule. It is paused since 2026-10-10: no cron line runs it.)
 Spec: `../docs/superpowers/specs/2026-09-03-backlog-runner-design.md`.
 Contract it obeys: `~/projects/backlog/README.md` § "Safety contract for the 3am runner".
 
@@ -32,54 +31,40 @@ as `in_review` (or `held`) for you. Nothing is ever pushed or merged by the cloc
     backlog-run hold <id> "why"          # park an item;  backlog-run reopen <id> returns it
     backlog-run list
 
-`work` flags: `--max-items` session cap (10) · `--diem-floor` (1.5) · `--stop-utc` HH:MM or
+`work` flags: `--max-items` session cap (10) · `--stop-utc` HH:MM or
 `off` (23:30) · `--item-estimate` seconds (1200) · `--item-timeout` seconds (3600) ·
 `--deadline` seconds (25200) · `--budget-usd` per session (20; 0 = none) · `--model`
 (claude-opus-5-5) · `--effort` (high) · `--no-council` · `--no-notify` · `--keep-worktree`.
 `rework` accepts the same session flags except the loop flags (`--max-items`,
-`--diem-floor`, `--stop-utc`, `--item-estimate`, `--deadline`); it always targets one
+`--stop-utc`, `--item-estimate`, `--deadline`); it always targets one
 existing branch. Both `work` and `rework` sessions run `--model claude-opus-5-5 --effort high`
 unless `--model`/`--effort` say otherwise.
 
 The loop flags are checked before any work starts, and a bad value exits with status 2:
-`--max-items` and `--item-estimate` must be whole numbers above 0, and `--diem-floor` must be
-a finite number of at least 0 (`nan`, `inf` and negatives are refused). Without this, a
-negative estimate or a NaN floor would silently switch off the stop-time or balance check.
+`--max-items` and `--item-estimate` must be whole numbers above 0. Without this, a
+negative estimate would silently switch off the stop-time check.
 `cmd_work` runs the same check (`validate_budget_config`) on its `Config`, so a caller that
 skips argparse gets the same refusal.
 
-## The budget-driven loop
+## The nightly loop
 
-The goal of the night is to spend the day's Venice DIEM allowance (31 DIEM, reset at
-00:00 UTC; unused DIEM expires). The runner spends DIEM only through its council reviews,
-about 0.5 to 1 DIEM each, so it keeps taking planned items, oldest first, while **all three**
-hold:
+It keeps taking planned items, oldest first, while **both** hold:
 
-1. **Balance.** The DIEM balance is at least `--diem-floor` (1.5, one review with margin). It is
-   read before each item the same way the review guard reads it: the review key
-   (`VENICE_SECOND_OPINION_KEY`) through the drain's `BalanceClient`.
-2. **Time.** The item can finish before `--stop-utc` (23:30 UTC), using `--item-estimate`
+1. **Time.** The item can finish before `--stop-utc` (23:30 UTC), using `--item-estimate`
    (20 min) as its length. `--item-timeout` (3600 s) stays the kill limit for one session. The
-   stop time is fixed on the day the run started, so a review that waits past the reset ends
+   stop time is fixed on the day the run started, so a review that runs past midnight ends
    the night rather than starting a new one.
-3. **Cap.** Fewer than `--max-items` (10) Claude sessions have run tonight. This protects the
-   Claude Max plan limits, not DIEM.
+2. **Cap.** Fewer than `--max-items` (10) Claude sessions have run tonight. This protects the
+   owner's plan limits. The reviews of that work are not counted: each council run is 4 more calls.
 
 The first rule to fail stops the loop: the log shows `- STOP  <reason>`, and every remaining
-item stays `open` for the next night, with that reason in the summary. A balance that cannot
-be read (no key, an outage) does not stop the night: the log says so and the time and cap
-rules still bound it. `BACKLOG_RUN_BALANCE=off` skips the read on purpose (the test suite
-does). `--deadline` (7 h) stays as a backstop for the whole run.
+item stays `open` for the next night, with that reason in the summary. `--deadline` (7 h) stays
+as a backstop for the whole run.
 
-`--dry-run` reads the balance once and prints a `budget:` line and where the loop would stop,
-for example `loop would stop after 2 item(s): stop time: ...`. It treats the balance as
-fixed, so it cannot foresee the DIEM the reviews will spend.
+`--dry-run` prints a `budget:` line and where the loop would stop, for example
+`loop would stop after 2 item(s): stop time: ...`.
 
-Unchanged: not-before dates, holds, the Jev gate, `--only`, `--repo`, the usage-limit stop,
-and the review guard below (`review_budget.py`: a review started on a spent allowance near
-the reset waits for it). The DIEM drain keeps its 2 DIEM reserve while the runner holds
-`~/projects/.backlog-run/lock` (`[reserve]` in `~/.config/diem/config.toml`), so the drain and
-the runner do not compete for the last review.
+Unchanged: not-before dates, holds, the Jev gate, `--only`, `--repo` and the usage-limit stop.
 
 ## Rework
 
@@ -161,16 +146,15 @@ round), `runs/<ts>-<id>.json` (raw session result), `journal.log`
 Environment overrides: `BACKLOG_PATH`, `BACKLOG_RUN_STATE`, `BACKLOG_RUN_PROJECTS`,
 `BACKLOG_RUN_CLAUDE` (binary), `BACKLOG_RUN_GIT=0` (no backlog commits),
 `BACKLOG_RUN_TG=0` (no Telegram), `BACKLOG_RUN_TG_CHAT`, `BACKLOG_RUN_TG_SEND`,
-`BACKLOG_RUN_ENV_FILE` (where the Venice key is read from for the council step).
+`BACKLOG_RUN_ENV_FILE`.
 
-Council reads only `VENICE_SECOND_OPINION_KEY`. It never falls back to the old
-Council or generic Venice keys. The worker receives none of these credentials.
+The council step runs on the owner's Claude and ChatGPT plans and needs no key
+(`council/README.md`). The worker receives no credentials.
 
 ## Cron
 
-The current line (since 2026-09-21) fires at 22:00 UTC. For the budget-driven loop, replace it
-with this one, which starts at 18:00 UTC and leaves five and a half hours to spend the DIEM
-before the 23:30 stop:
+Paused since 2026-10-10. To run it again (the owner decides), use this line, which starts at 18:00 UTC
+and leaves five and a half hours before the 23:30 stop:
 
     0 18,19 * * *  [ "$(date -u +\%H)" = "18" ] && /home/dev/.local/bin/backlog-run work >> /home/dev/projects/.backlog-run/cron.log 2>&1
 
@@ -196,7 +180,7 @@ guard, the state transitions, the YAML round trip and the lock.
 
 ## Review policy
 
-Venice DIEM is the scarce resource, so the review is sized to the risk and the rework loop is
+The owner's plan limits are the scarce resource, so the review is sized to the risk and the rework loop is
 bounded (`backlogrun/review_policy.py`). Every item is still reviewed, and every round is a
 full review, never a recheck of the last findings only: a replay of September 2026 showed a
 recheck-only loop would have merged two real bugs that only later full reviews found.
@@ -217,7 +201,7 @@ recheck-only loop would have merged two real bugs that only later full reviews f
 |---|---|---|
 | code | any time | the full council `code-review` panel ("council code-review") |
 | docs-only | 22:00-07:00 | a fresh Claude session: `claude -p --model claude-opus-5-5 --effort high --tools ""`, no MCP servers, a scrubbed environment, in an empty temp folder ("Claude review (docs)") |
-| docs-only | 07:00-22:00 | the council `spec-review` panel cut to one seat, its cheapest model by the `venice_usage` price table, which also chairs ("council spec-review (one seat, docs)") |
+| docs-only | 07:00-22:00 | the council `spec-review` panel cut to its first seat, which also chairs ("council spec-review (one seat, docs)") |
 
 The night window is when the owner's Claude plan is otherwise idle. The Claude reviewer has
 no tools, so it cannot write anything; it returns the same JSON shape as the council chair.

@@ -55,7 +55,7 @@ def build(config,key):
         'First explain where this sits, why it matters, what is already done, and what decision remains. '
         'Recommend the smallest useful next step and ask only questions that materially change it. '
         'Copying this prompt does not approve implementation, spend, merging, publishing, or a source-status change.',
-        'Use the current repository working agreement and Delegate/Venice policy when available. '
+        'Use the current repository working agreement and Delegate policy when available. '
         'Check the original source and any existing branch before proposing new work. '
         'If this chat cannot access those sources, say what is missing. '
         'When we authorize and complete work, record its result in the existing source so the cockpit can reflect it.',

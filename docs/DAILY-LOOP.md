@@ -51,7 +51,7 @@ starts a fresh one.** You never have to remember which.
 - Claude works on a `feat/<slug>` branch, commits small and often, pushes, and
   opens a **draft PR** — per the project conventions in
   [`../setup/templates/CLAUDE.md`](../setup/templates/CLAUDE.md).
-- The **Venice review council** critiques the PR; you read it, tell Claude what
+- The **review council** critiques the PR; you read it, tell Claude what
   to fix, then merge. CI deploys. (Full pipeline:
   [`../setup/PLAYBOOK.md`](../setup/PLAYBOOK.md) Phases 6–7.)
 - Handy `tmux` layout: window 0 = Claude, window 1 = a shell, window 2 = logs.
@@ -149,4 +149,4 @@ device, one tap puts you right back.
 - [ARCHITECTURE.md](ARCHITECTURE.md) — the rule and the *why*.
 - [TAILSCALE.md](TAILSCALE.md) — how you reach the host privately, from anywhere.
 - [MIGRATION.md](MIGRATION.md) — how projects got onto the host (Phase B = `--to-host dev@vps`).
-- [`../setup/PLAYBOOK.md`](../setup/PLAYBOOK.md) — the VPS + Venice review pipeline and the screenshot-from-phone workaround (Phase 8).
+- [`../setup/PLAYBOOK.md`](../setup/PLAYBOOK.md) — the VPS + council review pipeline and the screenshot-from-phone workaround (Phase 8).

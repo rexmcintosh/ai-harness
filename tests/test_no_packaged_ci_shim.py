@@ -26,13 +26,3 @@ def test_the_packaged_ci_shim_is_gone():
 
 def test_no_console_entry_point_advertises_the_packaged_shim():
     assert "council-ci-review" not in (ROOT / "pyproject.toml").read_text()
-
-
-def test_the_canonical_shim_is_the_repo_script():
-    """scripts/venice_review.py is what all 18 repos run. It must keep the
-    hardening the packaged copy never received."""
-    src = (ROOT / "scripts/venice_review.py").read_text()
-    assert "COMMENT_AUTHOR" in src            # round 3: comment ownership
-    assert "REQUIRED_ENV" in src              # round 2: fail closed on missing env
-    assert "Retry-After" in src               # round 3: throttle retries
-    assert "page=" in src                     # round 3: comment pagination

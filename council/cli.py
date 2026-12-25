@@ -6,44 +6,18 @@ import time
 from importlib.metadata import PackageNotFoundError, version as _pkg_version
 from pathlib import Path
 
-from . import __version__, backup
-from .config import load_panels, get_api_key, Settings, truncate, resolve_budget, chair_for
-from .venice import VeniceClient
+from . import __version__, plans
+from .config import load_panels, Settings, truncate, resolve_budget, chair_for
 from .engine import run_panel
 from .files import text_files
 from .router import pick_panel
 from .synthesize import synthesize
-from .render import render_backup_banner, render_markdown, render_terminal
-
-
-def _build(panels_path=None):
-    # Config loads without any network/secret; the client is built lazily so
-    # local-only commands (e.g. `panels`) don't require VENICE_API_KEY.
-    settings, panels = load_panels(panels_path)
-    return settings, panels, None
+from .render import render_markdown, render_run_banner, render_terminal
 
 
 def _build_client(cmd: str, settings):
-    """The client for one real command. `off` is exactly the plain VeniceClient of before. `sweep`
-    gets the guard and never a backup. `force` is the one mode that needs no Venice key."""
-    try:
-        mode = backup.mode_from_env(os.environ)
-    except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        raise SystemExit(2) from None
-    # The client-level ceiling is the backstop: every call this process makes
-    # is bounded even if a call site forgets to pass its own.
-    key = None if (mode == "force" and cmd != "sweep") else get_api_key()
-    venice = key and VeniceClient(key, timeout=settings.timeout,
-                                  max_completion_tokens=settings.max_completion_tokens)
-    config = backup.BackupConfig.from_settings(settings)
-    credits = lambda: backup.read_credits(key, timeout=config.balance_timeout)
-    if cmd == "sweep":
-        return backup.CreditGuard(venice, credits=credits, floor=config.diem_floor)
-    if mode == "off":
-        return venice
-    return backup.RunClient(venice, backup.BackupClient(config, secrets=[key] if key else []), config,
-                            mode=mode, credits=credits if key else None, command=cmd)
+    """The client for one real command: the claude and codex tools, on the owner's plans."""
+    return plans.RunClient(plans.PlanClient(plans.PlanConfig.from_settings(settings)), command=cmd)
 
 
 def _gather_context(question: str, files: list[str], cap: int) -> str:
@@ -126,27 +100,27 @@ def _sweep_jev_repo(path):
         return None
 
 
-def _start_backup_run(client):
-    """(the backup-aware client or None, an exit code when the run cannot start)."""
-    if not isinstance(client, backup.RunClient):
+def _start_run(client):
+    """(the run's client or None for a plain test client, an exit code when the run cannot start)."""
+    if not isinstance(client, plans.RunClient):
         return None, None
     problem = client.prepare()
     if problem:
         print(problem, file=sys.stderr)
-        return client, backup.EXIT_INCOMPLETE
+        return client, plans.EXIT_INCOMPLETE
     return client, None
 
 
-def _finish_backup_run(run, report) -> int:
+def _finish_run(run, report) -> int:
     problem = run.finish(report)
     if problem:
         print(problem, file=sys.stderr)
-        return backup.EXIT_INCOMPLETE
+        return plans.EXIT_INCOMPLETE
     return 0
 
 
 def _run(context, panel_name, settings, panels, client, rigor, fmt, *, task_type="chat", shadow=None):
-    run, stopped = _start_backup_run(client)
+    run, stopped = _start_run(client)
     if stopped is not None:
         return stopped
     router_model = settings.router_model if panel_name is None else None
@@ -171,10 +145,10 @@ def _run(context, panel_name, settings, panels, client, rigor, fmt, *, task_type
                      task_type=task_type, max_completion_tokens=budget.chair)
     render = render_markdown if fmt == "md" else render_terminal
     report = None
-    if run and run.active:
+    if run:
         report = run.report(panel, results, chair_model=chair_for(settings, panel),
-                            chair_failed=syn.error is not None, router_model=router_model)
-        print(render_backup_banner(report, fmt) + "\n")
+                            chair_error=syn.error, router_model=router_model)
+        print(render_run_banner(report, fmt) + "\n")
     print(f"[panel: {panel_name} · rigor: {rigor}]\n")
     print(render(context[:120], syn, results, rigor=rigor))
     if shadow is not None:                         # `review` only; display and log, nothing else
@@ -184,7 +158,7 @@ def _run(context, panel_name, settings, panels, client, rigor, fmt, *, task_type
                 print("\n" + section)
         except Exception:  # noqa: BLE001 - not even a closed pipe may change the review's exit code
             pass
-    return _finish_backup_run(run, report) if report else 0
+    return _finish_run(run, report) if report else 0
 
 
 def main(argv=None, *, _settings: Settings = None, _panels=None, _client=None) -> int:
@@ -218,7 +192,7 @@ def main(argv=None, *, _settings: Settings = None, _panels=None, _client=None) -
     sw = sub.add_parser("sweep", help="repo-wide security sweep")
     sw.add_argument("path", help="file or directory to sweep")
     sw.add_argument("--panel", default="red-team")
-    sw.add_argument("--max-chunks", type=int, default=40)
+    sw.add_argument("--max-chunks", type=int, default=10)
     sw.add_argument("--min-conf", type=int, default=7)
     sw.add_argument("--format", default="term"); sw.add_argument("--panels")
 
@@ -229,7 +203,7 @@ def main(argv=None, *, _settings: Settings = None, _panels=None, _client=None) -
     if _settings is not None:
         settings, panels, client = _settings, _panels, _client
     else:
-        settings, panels, client = _build(getattr(args, "panels", None))
+        (settings, panels), client = load_panels(getattr(args, "panels", None)), None
 
     if args.cmd == "panels":
         for name, panel in panels.items():
@@ -237,12 +211,14 @@ def main(argv=None, *, _settings: Settings = None, _panels=None, _client=None) -
             print(f"{name:14} {panel.description}\n{'':14} seats: {seats}")
         return 0
 
-    # ask / review / compare / sweep actually call a model — build the client now (needs the key).
+    # ask / review / compare / sweep actually call a model — build the client now.
     if client is None:
+        if os.environ.get("BACKLOG_RUN") == "1":     # the runner reviews the work itself, outside the session
+            print("council: refused inside a backlog-run worker session (BACKLOG_RUN=1).", file=sys.stderr)
+            return 2
         client = _build_client(args.cmd, settings)
-        if isinstance(client, backup.RunClient):
-            with backup.child_cleanup():
-                return _dispatch(args, settings, panels, client)
+        with plans.child_cleanup():
+            return _dispatch(args, settings, panels, client)
     return _dispatch(args, settings, panels, client)
 
 
@@ -317,7 +293,7 @@ def _dispatch(args, settings, panels, client) -> int:
             else:
                 seen[label] = 1
             candidates.append((label, truncate(text, settings.byte_cap // len(args.files))))
-        run, stopped = _start_backup_run(client)
+        run, stopped = _start_run(client)
         if stopped is not None:
             return stopped
         cmp_panel = panels[args.panel]
@@ -328,13 +304,13 @@ def _dispatch(args, settings, panels, client) -> int:
                           on_votes=(lambda votes: run.relabel(cmp_panel, votes)) if run else None)
         from .render import render_comparison
         report = None
-        if run and run.active:
+        if run:
             report = run.report(cmp_panel, res.votes, chair_model=chair_for(settings, cmp_panel),
-                                chair_failed=bool(res.error or not res.winner))
-            print(render_backup_banner(report, args.format) + "\n")
+                                chair_error=res.error or (None if res.winner else "it named no winner"))
+            print(render_run_banner(report, args.format) + "\n")
         print(f"[compare · panel: {args.panel} · {len(candidates)} candidates]\n")
         print(render_comparison(args.task, res))
-        return _finish_backup_run(run, report) if report else 0
+        return _finish_run(run, report) if report else 0
 
     if args.cmd == "sweep":
         from .sweep import chunk_repo, run_sweep
@@ -348,11 +324,9 @@ def _dispatch(args, settings, panels, client) -> int:
         if not chunks:
             print(f"Nothing to scan at '{args.path}'.")
             return 0
-        guard = client if isinstance(client, backup.CreditGuard) else None
-        refusal = guard.refusal() if guard else None
-        if refusal:
-            print(refusal, file=sys.stderr)
-            return backup.EXIT_INCOMPLETE
+        run, stopped = _start_run(client)
+        if stopped is not None:
+            return stopped
         sweep_panel = panels[args.panel]
         report = run_sweep(chunks, sweep_panel, client,
                            chair_model=chair_for(settings, sweep_panel), min_conf=args.min_conf,
@@ -360,14 +334,15 @@ def _dispatch(args, settings, panels, client) -> int:
                                                  sweep_panel.default_rigor),
                            jev_repo=_sweep_jev_repo(args.path))
         report.dropped = dropped
+        done = None
+        if run:
+            unread = f"{len(report.unread)} of {len(chunks)} files were not reviewed" if report.unread else None
+            done = run.report(sweep_panel, report.seats, chair_model=chair_for(settings, sweep_panel),
+                              chair_error=report.error, incomplete=unread)
+            print(render_run_banner(done, "term") + "\n")
         print(f"[sweep · panel: {args.panel} · {report.chunks_scanned} files]\n")
         print(render_sweep(args.path, report))
-        if guard and guard.exhausted:
-            message = guard.exhausted_message()
-            print(f"\n**INCOMPLETE:** {message}")     # a saved report must not read as a clean scan
-            print(message, file=sys.stderr)
-            return backup.EXIT_INCOMPLETE
-        return 0
+        return _finish_run(run, done) if done else 0
 
     return 1
 

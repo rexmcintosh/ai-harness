@@ -11,7 +11,7 @@ import concurrent.futures
 import re
 from pathlib import Path
 
-from .models import Panel, Finding, SweepFinding, SweepReport
+from .models import MemberResult, Panel, Finding, SweepFinding, SweepReport
 from .engine import run_panel
 from .files import text_files
 from .prompts import SWEEP_SUMMARY
@@ -96,7 +96,7 @@ def run_sweep(chunks, panel: Panel, client, *, chair_model: str,
     note; it changes no finding, count, order or summary."""
     chunks = list(chunks)
     workers = max_workers or min(8, max(1, len(chunks)))
-    tagged = []
+    tagged, unread, answered, errors = [], [], set(), {}
 
     def _scan(chunk):
         label, text = chunk
@@ -105,7 +105,13 @@ def run_sweep(chunks, panel: Panel, client, *, chair_model: str,
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         for label, results in pool.map(_scan, chunks):
+            if sum(bool(r.error) for r in results) * 2 >= len(results):
+                unread.append(label)
             for r in results:
+                if r.error:
+                    errors[r.member] = r.error
+                else:
+                    answered.add(r.member)
                 for f in r.findings:
                     if _keep(f, min_conf):
                         tagged.append((label, r.member, f))
@@ -113,7 +119,10 @@ def run_sweep(chunks, panel: Panel, client, *, chair_model: str,
     findings = dedup_findings(tagged)
     findings.sort(key=lambda f: (-_SEVERITY_ORDER.get(f.severity, 0), -f.confidence))
 
-    report = SweepReport(findings=findings, chunks_scanned=len(chunks))
+    seats = [MemberResult(member=m.name, model=m.model, stance="na", headline="",
+                          error=None if m.name in answered else errors.get(m.name, "no answer"))
+             for m in panel.members]
+    report = SweepReport(findings=findings, chunks_scanned=len(chunks) - len(unread), seats=seats, unread=unread)
     if not findings:
         report.summary = "No findings above the confidence gate."
         return report

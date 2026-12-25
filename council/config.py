@@ -1,6 +1,4 @@
 from __future__ import annotations
-import os
-import sys
 import tomllib
 from dataclasses import dataclass, field
 from importlib.resources import files
@@ -16,22 +14,15 @@ class Settings:
     chair_model: str = ""
     byte_cap: int = 200_000
     timeout: int = 180
-    # Output ceilings, in completion tokens (Venice counts reasoning tokens
-    # against these). Sized from ~/.local/state/venice-usage/ledger.db, 1,732
-    # council rows over 2026-07-20..2026-09-11: the largest member completion
-    # ever recorded is 17,142 (openai-gpt-53-codex) and the largest chair
-    # completion is 5,174 (claude-opus-4-8). These defaults clear both by ~40%
-    # and ~55%, so nothing in that history would have been truncated, while
-    # bounding a runaway at a small fraction of the 128,000 the catalogue
-    # otherwise allows. 0 disables the cap. See docs/output-caps-2026-09-11.md.
+    # Output ceilings, in completion tokens. The claude and codex tools have no such switch, so the
+    # plan client accepts them and does not use them. History: docs/output-caps-2026-09-11.md.
     max_completion_tokens: int = 24_000
     chair_max_completion_tokens: int = 8_000
     router_max_completion_tokens: int = 2_000
     # {"daily": {...}, "deep": {...}} — per-rigor overrides of the three above.
     rigor: dict = field(default_factory=dict)
-    # [settings.backup]: when backup mode starts and which tool answers for which model.
-    # Read by council.backup, and only by the council CLI.
-    backup: dict = field(default_factory=dict)
+    # [settings.plans]: which tool and model answers for which seat, chair and router name.
+    plans: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -88,23 +79,6 @@ def resolve_budget(settings: Settings, panel, rigor: str) -> TokenBudget:
     )
 
 
-# One Venice key per project, so per-key billing attributes spend correctly.
-# The generic VENICE_API_KEY stays as a fallback: it is what `~/.env` puts in
-# every shell, so this code is safe to deploy before the council key exists.
-_KEY_VARS = ("VENICE_COUNCIL_KEY", "VENICE_API_KEY")
-
-
-def get_api_key() -> str:
-    for name in _KEY_VARS:
-        key = os.environ.get(name)
-        if key:
-            return key
-    print("error: no Venice key set. Add VENICE_COUNCIL_KEY (preferred) or "
-          "VENICE_API_KEY to your environment or .env (see .env.example).",
-          file=sys.stderr)
-    raise SystemExit(2)
-
-
 def _panels_path(path=None) -> Path:
     if path:
         return Path(path)
@@ -131,7 +105,7 @@ def load_panels(path=None):
         router_max_completion_tokens=int(s.get("router_max_completion_tokens",
                                                Settings.router_max_completion_tokens)),
         rigor=s.get("rigor", {}) or {},
-        backup=s.get("backup") or _packaged_backup(),
+        plans=s.get("plans") or _packaged_plans(),
     )
     panels = {}
     for name, p in data.get("panels", {}).items():
@@ -147,16 +121,15 @@ def load_panels(path=None):
     return settings, panels
 
 
-def _packaged_backup() -> dict:
-    """The packaged backup table. A personal panels file that predates backup mode must not
-    leave the owner with no backup on the day the credits run out."""
+def _packaged_plans() -> dict:
+    """The packaged route table, for a personal panels file that does not carry its own."""
     with open(str(files("council") / "panels.toml"), "rb") as fh:
-        return tomllib.load(fh).get("settings", {}).get("backup", {})
+        return tomllib.load(fh).get("settings", {}).get("plans", {})
 
 
 def _panel_chair(value):
     """A panel's own `chair_model`, or None. Only a non-empty string is an override: an
-    empty name would reach Venice as model "", so it means "not set", as does a non-string."""
+    empty name would match no route, so it means "not set", as does a non-string."""
     return (value.strip() or None) if isinstance(value, str) else None
 
 

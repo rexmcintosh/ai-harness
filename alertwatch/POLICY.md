@@ -189,7 +189,7 @@ repeat the handoff in the note.
    checkout: cron runs from it, and edits there are denied.
 2. Write a failing test that shows the problem, then the fix. The repository's full
    test suite must pass.
-3. Run `venice-delegate council-review --diff`. Fix the valid findings, then review
+3. Run `council review --diff`. Fix the valid findings, then review
    again. At most 3 rounds. Findings still open after that: no merge, `needs_rex`.
 4. Rebase your branch onto `origin/main` as a straight line (no merge commits: the
    helper refuses them, so its commits can be reverted; a later change to the same

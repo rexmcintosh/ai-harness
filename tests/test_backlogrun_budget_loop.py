@@ -1,8 +1,7 @@
 """backlog-run work: the budget-driven nightly loop, the Opus 5.5 high default and the
 short-SHA repair of session-reported validations.
 
-The loop keeps taking planned items while the DIEM balance is at least the floor, an item
-can finish before the UTC stop time, and the nightly Claude-session cap is not reached."""
+The loop keeps taking planned items while an item can finish before the UTC stop time and the nightly Claude-session cap is not reached."""
 from __future__ import annotations
 
 import json
@@ -38,94 +37,41 @@ def fake_work(sessions):
 
 def test_defaults_are_the_budget_loop_and_opus_high():
     cfg = br.Config()
-    assert (cfg.max_items, cfg.diem_floor, cfg.stop_utc, cfg.item_estimate) == (10, 1.5, "23:30", 1200)
+    assert (cfg.max_items, cfg.stop_utc, cfg.item_estimate) == (10, "23:30", 1200)
     assert (cfg.model, cfg.effort) == ("claude-opus-5-5", "high")
     assert cfg.item_timeout == 3600       # the kill limit is not the estimate
 
 
-def test_budget_stop_is_none_while_all_three_hold():
+def test_budget_stop_is_none_while_both_hold():
     cfg = br.Config()
     stop = br.stop_moment(cfg, at(18))
-    assert br.budget_stop(cfg, worked=3, now=at(22), stop=stop, balance=lambda: 9.0) is None
-
-
-def test_budget_stop_on_low_balance():
-    cfg = br.Config()
-    why = br.budget_stop(cfg, worked=0, now=at(18), stop=br.stop_moment(cfg, at(18)), balance=lambda: 1.2)
-    assert why and "DIEM balance 1.20" in why and "1.5" in why
+    assert br.budget_stop(cfg, worked=3, now=at(22), stop=stop) is None
 
 
 def test_budget_stop_before_the_utc_stop_time():
     cfg = br.Config()
     stop = br.stop_moment(cfg, at(18))
     assert stop == at(23, 30)
-    assert br.budget_stop(cfg, worked=0, now=at(23, 10), stop=stop, balance=lambda: 9.0) is None
-    why = br.budget_stop(cfg, worked=0, now=at(23, 11), stop=stop, balance=lambda: 9.0)
+    assert br.budget_stop(cfg, worked=0, now=at(23, 10), stop=stop) is None
+    why = br.budget_stop(cfg, worked=0, now=at(23, 11), stop=stop)
     assert why and "23:30 UTC" in why and "20 min" in why
 
 
-def test_budget_stop_at_the_session_cap_without_reading_the_balance():
+def test_budget_stop_at_the_session_cap():
     cfg = br.Config(max_items=4)
-    asked = []
-    why = br.budget_stop(cfg, worked=4, now=at(18), stop=None, balance=lambda: asked.append(1) or 9.0)
-    assert why and "cap" in why and "4" in why and asked == []
+    why = br.budget_stop(cfg, worked=4, now=at(18), stop=None)
+    assert why and "cap" in why and "4" in why
 
 
-def test_unreadable_balance_falls_back_to_the_cap():
-    cfg = br.Config()
-    assert br.budget_stop(cfg, worked=9, now=at(18), stop=None, balance=lambda: None) is None
-    assert "cap" in br.budget_stop(cfg, worked=10, now=at(18), stop=None, balance=lambda: None)
-
-
-def test_stop_time_is_fixed_at_the_run_start_so_a_review_that_waits_past_midnight_ends_the_night():
+def test_stop_time_is_fixed_at_the_run_start_so_a_review_that_runs_past_midnight_ends_the_night():
     cfg = br.Config()
     stop = br.stop_moment(cfg, at(18))
-    after_reset = at(0, 5) + timedelta(days=1)
-    assert "23:30" in br.budget_stop(cfg, worked=1, now=after_reset, stop=stop, balance=lambda: 31.0)
+    after_midnight = at(0, 5) + timedelta(days=1)
+    assert "23:30" in br.budget_stop(cfg, worked=1, now=after_midnight, stop=stop)
     assert br.stop_moment(br.Config(stop_utc=None), at(18)) is None
 
 
-def test_read_diem_balance_logs_and_returns_none_when_unreadable(monkeypatch, tmp_path):
-    monkeypatch.delenv("BACKLOG_RUN_BALANCE", raising=False)
-    cfg = br.Config(env_file=str(tmp_path / "no.env"))
-    monkeypatch.delenv("VENICE_SECOND_OPINION_KEY", raising=False)
-    lines = []
-    assert br.read_diem_balance(cfg, log=lines.append) is None
-    assert lines and "not readable" in lines[0] and "cap" in lines[0]
-
-
-def test_read_diem_balance_uses_the_review_key_and_the_drains_client(monkeypatch, tmp_path):
-    monkeypatch.delenv("BACKLOG_RUN_BALANCE", raising=False)
-    monkeypatch.setenv("VENICE_SECOND_OPINION_KEY", "review-key")
-    seen = []
-    monkeypatch.setattr(br.review_budget, "venice_balance", lambda key: seen.append(key) or 7.25)
-    assert br.read_diem_balance(br.Config(), log=lambda *_: None) == 7.25
-    assert seen == ["review-key"]
-    monkeypatch.setattr(br.review_budget, "venice_balance", lambda key: float("nan"))
-    assert br.read_diem_balance(br.Config(), log=lambda *_: None) is None
-
-
-def test_read_diem_balance_switch_off_never_reads(monkeypatch):
-    monkeypatch.setenv("BACKLOG_RUN_BALANCE", "off")
-    monkeypatch.setattr(br.review_budget, "venice_balance", lambda key: pytest.fail("read the balance"))
-    assert br.read_diem_balance(br.Config(), log=lambda *_: None) is None
-
-
 # ----------------------------------------------------------------------------- the loop in cmd_work
-
-
-def test_work_stops_on_low_balance_and_leaves_the_rest_open(world, monkeypatch, capsys):
-    cfg = three(world)
-    cfg.max_items = 10
-    balances = iter([5.0, 1.0])
-    monkeypatch.setattr(br, "read_diem_balance", lambda cfg, **k: next(balances))
-    sessions = []
-    monkeypatch.setattr(br, "work_one", fake_work(sessions))
-    assert br.cmd_work(work_args("--no-notify"), cfg) == 0
-    out = capsys.readouterr().out
-    assert sessions == ["2026-01-01-a"]
-    assert "DIEM balance 1.00" in out
-    assert {it["status"] for it in load_items(cfg)} == {"open"}
 
 
 def test_work_stops_before_the_utc_stop_time(world, monkeypatch, capsys):
@@ -148,16 +94,6 @@ def test_work_stops_at_the_session_cap(world, monkeypatch, capsys):
     assert sessions == ["2026-01-01-a", "2026-01-02-b"]
 
 
-def test_work_runs_on_the_cap_when_the_balance_is_unreadable(world, monkeypatch):
-    cfg = three(world)
-    cfg.max_items = 10
-    monkeypatch.setattr(br, "read_diem_balance", lambda cfg, **k: None)
-    sessions = []
-    monkeypatch.setattr(br, "work_one", fake_work(sessions))
-    assert br.cmd_work(work_args("--no-notify"), cfg) == 0
-    assert sessions == ["2026-01-01-a", "2026-01-02-b", "2026-01-03-c"]
-
-
 def test_only_and_repo_still_filter_the_loop(world, monkeypatch):
     cfg = three(world)
     sessions = []
@@ -174,26 +110,23 @@ def test_dry_run_says_why_the_loop_would_stop(world, monkeypatch, capsys):
     before = Path(cfg.backlog_path).read_text()
     assert br.cmd_work(work_args("--dry-run"), cfg) == 0
     out = capsys.readouterr().out
-    assert "balance 31.00" in out and "floor 1.5" in out
     assert "would stop after 2 item(s)" in out and "23:30 UTC" in out
     assert Path(cfg.backlog_path).read_text() == before
 
 
-def test_dry_run_names_the_cap_and_an_unreadable_balance(world, monkeypatch, capsys):
+def test_dry_run_names_the_cap(world, monkeypatch, capsys):
     cfg = three(world)
-    monkeypatch.setattr(br, "read_diem_balance", lambda cfg, **k: None)
     br.cmd_work(work_args("--dry-run", "--max-items", "2"), cfg)
     out = capsys.readouterr().out
-    assert "balance unreadable" in out
     assert "then stop: session cap" in out
 
 
 def test_budget_flags_reach_the_config(monkeypatch):
     seen = {}
     monkeypatch.setattr(br, "cmd_work", lambda args, cfg: seen.update(cfg=cfg) or 0)
-    br.main(["work", "--diem-floor", "3", "--stop-utc", "22:15", "--item-estimate", "900", "--max-items", "4"])
+    br.main(["work", "--stop-utc", "22:15", "--item-estimate", "900", "--max-items", "4"])
     cfg = seen["cfg"]
-    assert (cfg.diem_floor, cfg.stop_utc, cfg.item_estimate, cfg.max_items) == (3.0, "22:15", 900, 4)
+    assert (cfg.stop_utc, cfg.item_estimate, cfg.max_items) == ("22:15", 900, 4)
     br.main(["work", "--stop-utc", "off"])
     assert seen["cfg"].stop_utc is None
     with pytest.raises(SystemExit):
@@ -203,8 +136,6 @@ def test_budget_flags_reach_the_config(monkeypatch):
 @pytest.mark.parametrize("flag,value", [
     ("--item-estimate", "0"), ("--item-estimate", "-60"), ("--item-estimate", "1.5"), ("--item-estimate", "nan"),
     ("--max-items", "0"), ("--max-items", "-1"), ("--max-items", "inf"),
-    ("--diem-floor", "-0.5"), ("--diem-floor", "nan"), ("--diem-floor", "NaN"),
-    ("--diem-floor", "inf"), ("--diem-floor", "-inf"), ("--diem-floor", "Infinity"),
 ])
 def test_invalid_budget_flags_are_rejected_before_work_starts(monkeypatch, capsys, flag, value):
     called = []
@@ -218,16 +149,14 @@ def test_invalid_budget_flags_are_rejected_before_work_starts(monkeypatch, capsy
 def test_valid_edge_values_are_accepted(monkeypatch):
     seen = {}
     monkeypatch.setattr(br, "cmd_work", lambda args, cfg: seen.update(cfg=cfg) or 0)
-    br.main(["work", "--diem-floor", "0", "--max-items", "1", "--item-estimate", "1"])
-    assert (seen["cfg"].diem_floor, seen["cfg"].max_items, seen["cfg"].item_estimate) == (0.0, 1, 1)
+    br.main(["work", "--max-items", "1", "--item-estimate", "1"])
+    assert (seen["cfg"].max_items, seen["cfg"].item_estimate) == (1, 1)
 
 
 @pytest.mark.parametrize("field,value", [
     ("item_estimate", 0), ("item_estimate", -1200), ("item_estimate", 1.5), ("item_estimate", True),
     ("item_estimate", float("nan")),
     ("max_items", 0), ("max_items", -3), ("max_items", float("inf")), ("max_items", "10"),
-    ("diem_floor", -1.0), ("diem_floor", float("nan")), ("diem_floor", float("inf")),
-    ("diem_floor", float("-inf")), ("diem_floor", "1.5"), ("diem_floor", True),
     ("stop_utc", "25:00"), ("stop_utc", "late"), ("stop_utc", "23:30:00"), ("stop_utc", 2330),
 ])
 def test_validate_budget_config_rejects_bad_values(field, value):
@@ -239,7 +168,7 @@ def test_validate_budget_config_rejects_bad_values(field, value):
 
 def test_validate_budget_config_accepts_the_defaults_and_no_stop_time():
     br.validate_budget_config(br.Config())
-    br.validate_budget_config(br.Config(stop_utc=None, diem_floor=0, max_items=1, item_estimate=1))
+    br.validate_budget_config(br.Config(stop_utc=None, max_items=1, item_estimate=1))
 
 
 @pytest.mark.parametrize("value,canonical", [
@@ -284,7 +213,7 @@ def test_cmd_work_dry_run_with_a_direct_config_stop_utc(world, monkeypatch, caps
 
 
 @pytest.mark.parametrize("field,value", [
-    ("item_estimate", -1200), ("max_items", 0), ("diem_floor", float("nan")), ("diem_floor", float("inf")),
+    ("item_estimate", -1200), ("max_items", 0),
 ])
 def test_cmd_work_refuses_an_invalid_config_before_touching_anything(tmp_path, monkeypatch, capsys, field, value):
     # The backlog does not exist: cmd_work must refuse before it reads, plans or works anything.
@@ -292,7 +221,6 @@ def test_cmd_work_refuses_an_invalid_config_before_touching_anything(tmp_path, m
     setattr(cfg, field, value)
     monkeypatch.setattr(br, "load_yaml", lambda path: pytest.fail("backlog read with a bad config"))
     monkeypatch.setattr(br, "work_one", lambda *a, **k: pytest.fail("item worked with a bad config"))
-    monkeypatch.setattr(br, "read_diem_balance", lambda cfg: pytest.fail("balance read with a bad config"))
     assert br.cmd_work(work_args(), cfg) == 2
     assert field in capsys.readouterr().err
     assert not (tmp_path / "state").exists()

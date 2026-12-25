@@ -1,7 +1,7 @@
 [project]
 name = "council"
-version = "0.6.0"
-description = "Multi-model Venice AI council: ask / review / panels"
+version = "0.7.0"
+description = "Multi-model council on the Claude and ChatGPT plans: ask / review / panels"
 requires-python = ">=3.11"
 dependencies = ["requests>=2.31", "pyyaml>=6"]
 
@@ -11,7 +11,6 @@ cockpit = ["Flask>=3.1,<4", "gunicorn>=23,<24"]
 
 [project.scripts]
 council = "council.cli:main"
-diem = "diem.cli:main"
 session-gc = "sessiongc.cli:main"
 backlog-run = "backlogrun.cli:main"
 backlog = "backlogstore.cli:main"
@@ -25,7 +24,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["council", "diem", "sessiongc", "backlogrun", "backlogstore", "venice_usage", "workqueue", "cockpit", "jev"]
+packages = ["council", "sessiongc", "backlogrun", "backlogstore", "venice_usage", "workqueue", "cockpit", "jev"]
 
 [tool.setuptools.package-data]
 council = ["panels.toml"]
