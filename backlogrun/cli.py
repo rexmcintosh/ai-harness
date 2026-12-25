@@ -959,7 +959,9 @@ def _council_panel_review(cfg: Config, diff_text: str, *, item_id: str, repo: st
         from council.prompts import REVIEW_SYNTH_OUTPUT
         from council import plans
         settings, panels = load_panels(None)
-        client = plans.RunClient(plans.PlanClient(plans.PlanConfig.from_settings(settings)), command="backlog-run")
+        config = plans.PlanConfig.from_settings(settings)
+        client = plans.RunClient(plans.PlanClient(config, google_ok=plans.google_allowed(config, repo)),
+                                 command="backlog-run")
         problem = client.prepare()
         if problem:
             return {"ok": False, "summary": f"REVIEW FAILED: {problem}", "markdown": ""}

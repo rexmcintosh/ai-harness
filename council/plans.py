@@ -1,9 +1,9 @@
-"""The council's client: every seat, chair and router call runs on the owner's Claude and ChatGPT
-plans, through the `claude` and `codex` command-line tools. No API key is used or needed.
+"""The council's client: every seat, chair and router call runs on one of the owner's plans, through
+the `claude`, `codex` and `agy` (Google Gemini) command-line tools. No API key is used or needed.
 
 When one plan cannot be used (its limit is reached, or the tool has no plan login), the call goes to
-the other plan and the report says so. The flags, models and measurements behind the isolation are
-in docs/council-backup-mode-2026-11-04.md, written when this route was the backup.
+another plan and the report says so. The flags, models and measurements behind the isolation are
+in docs/council-backup-mode-2026-11-04.md (claude, codex) and docs/council-neon-seat-2026-12-25.md (agy).
 """
 from __future__ import annotations
 
@@ -19,16 +19,18 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-TOOLS = ("claude", "codex")
+TOOLS = ("claude", "codex", "agy")
+MAIN_TOOLS = ("claude", "codex")     # either one can answer a whole run; agy holds seats only
 EXIT_INCOMPLETE = 3       # no result: exit 2 stays "operator error", exit 0 stays "ran"
 LOG_ENV = "COUNCIL_LOG"
 DEFAULT_LOG = "~/.local/state/council/runs.jsonl"
 
-_FAMILIES = {"claude": "Claude", "codex": "OpenAI"}
+_FAMILIES = {"claude": "Claude", "codex": "OpenAI", "agy": "Google"}
 _CODEX_REFRESH_DAYS = 7   # Codex refreshes a token 8 days after the last refresh
 
 # Exactly what a child may see. Everything else stays behind: ANTHROPIC_API_KEY and
@@ -56,11 +58,25 @@ CODEX_DISABLED_FEATURES = ("shell_tool", "unified_exec", "plugins", "hooks", "mu
 # Item kinds a tool-free `codex exec` may emit. Anything else means a tool ran.
 _CODEX_PLAIN_ITEMS = ("agent_message", "reasoning", "error")
 
+# agy (Antigravity CLI 1.6.4, measured 2026-12-25). Deny rules alone are not enough: the default agent
+# still has a web search, and about 10,000 tokens of its own instructions. An agent of our own with no
+# tools and no default parts leaves only the persona and the message. The deny rules stay as a second lock.
+_AGY_AGENT = "council-seat"
+_AGY_AGENT_HEAD = (f"---\nname: {_AGY_AGENT}\ndescription: One council seat. Answers from the message alone.\n"
+                   "tools: []\nexcludeDefaultComponents: true\n---\n")
+_AGY_SETTINGS = {"useG1Credits": False,      # never paid credits after the plan limit
+                 "permissions": {"deny": ["read_file(*)", "write_file(*)", "command(*)", "read_url(*)",
+                                          "execute_url(*)", "mcp(*)"]}}
+_AGY_PLAIN_STEPS = ("user_input", "agent_response", "error_message")     # anything else means a tool ran
+_AGY_HOME = Path(".gemini") / "antigravity-cli"
+_AGY_STOP_EARLY = 15      # seconds: agy ends by itself before the route's timeout, so its session can be deleted
+GOOGLE_REPOS_FILE = "~/.config/council/google-repos.txt"     # the owner's own additions, one name per line
+
 JSON_ONLY = "\n\nReturn only the JSON object. No prose around it and no code fences."
 
 _LIMIT_WORDS = re.compile(r"usage[ _]limit|limit[ _]reached|hit your .{0,20}limit|rate[ _]limit|quota|too many requests|\b429\b", re.I)
 _LOGIN_WORDS = re.compile(r"not logged in|/login|codex login|\b401\b|unauthorized|authentication|credentials were found", re.I)
-_LOGIN_COMMAND = {"claude": "claude auth login", "codex": "codex login"}
+_LOGIN_COMMAND = {"claude": "claude auth login", "codex": "codex login", "agy": "agy login"}
 
 _DEBUG_TIMEOUT = 60       # seconds, for `codex debug ...` and `claude auth status`: local, no model call
 _PREVIEW_SYSTEM = "sys"
@@ -73,8 +89,14 @@ class PlanError(RuntimeError):
 
 class ToolOut(PlanError):
     """This tool cannot answer on the plan now, whatever it is asked: its limit is reached, or it is
-    missing or not logged in to the plan. The one kind of failure that moves a call to the other tool.
-    A refused or broken reply is not one: that seat fails, so the reason is seen."""
+    missing or not logged in to the plan. Later calls in this run skip the tool. A refused or broken
+    reply is not one: that seat fails, so the reason is seen."""
+
+
+class CallMoved(PlanError):
+    """This one call failed, the tool may still answer the next one, and the call may go to the fallback.
+    Only agy raises it (slow, a content filter, a service error): the one seat it holds must not be
+    lost to a hiccup. The report names every such move."""
 
 
 # --- the route table ---------------------------------------------------------------------
@@ -85,7 +107,7 @@ class Route:
     model: str
     effort: str | None = None
     timeout: int = 900
-    fallback: "Route | None" = None     # used only while `tool` is out (ToolOut)
+    fallback: "Route | None" = None     # asked after a ToolOut or a CallMoved
 
     @property
     def label(self) -> str:
@@ -96,12 +118,14 @@ class Route:
 class PlanConfig:
     routes: list = field(default_factory=list)
     max_concurrent: int = 4
+    google_repos: list = field(default_factory=list)     # whose work may go to Google; see google_allowed
 
     @classmethod
     def from_settings(cls, settings) -> "PlanConfig":
         raw = getattr(settings, "plans", None) or {}
         return cls(routes=list(raw.get("routes") or []),
-                   max_concurrent=int(raw.get("max_concurrent", cls.max_concurrent)))
+                   max_concurrent=int(raw.get("max_concurrent", cls.max_concurrent)),
+                   google_repos=list(raw.get("google_repos") or []))
 
     def route(self, name: str) -> Route | None:
         """The longest `match` that starts the model name, so an exact name beats a prefix. `*` is
@@ -120,6 +144,30 @@ def _route(raw: dict, match: str) -> Route:
     return Route(tool=raw["tool"], model=raw["model"], effort=raw.get("effort"),
                  timeout=int(raw.get("timeout", Route.timeout)),
                  fallback=_route(other, match) if other else None)
+
+
+def google_allowed(config: PlanConfig, repo: str | None) -> bool:
+    """May this repository's work go to Google? Only for an exact name on the list in panels.toml or in
+    the owner's own file. Google's terms make no firm promise about how long input is kept or who sees
+    it, so an unknown repository is refused."""
+    if not repo:
+        return False
+    try:
+        own = Path(GOOGLE_REPOS_FILE).expanduser().read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError, RuntimeError):
+        own = []
+    return repo in {*config.google_repos, *(line.strip() for line in own)}
+
+
+def google_allowed_for(config: PlanConfig, cwd, paths=()) -> bool:
+    """The same question for one command: the working directory and every named file must be in
+    allowed repositories. A file outside any repository is refused too, because nothing says whose it is.
+    Text on stdin is judged by the working directory alone."""
+    try:
+        from .jev import repo_name
+        return all(google_allowed(config, repo_name(p)) for p in (cwd, *paths))
+    except Exception:  # noqa: BLE001 - not knowing means "do not send"
+        return False
 
 
 # --- finding and running a child ----------------------------------------------------------
@@ -193,8 +241,12 @@ class PlanClient:
     """complete() through a command-line tool on a plan. `run` and `find` are injectable for tests.
     max_completion_tokens has no equivalent on these tools: it is accepted and not used."""
 
-    def __init__(self, config: PlanConfig, *, environ=None, run=None, find=None, secrets=()):
+    def __init__(self, config: PlanConfig, *, environ=None, run=None, find=None, secrets=(),
+                 google_ok: bool = False):
         self.config = config
+        # Tools this run may not use at all. That is a standing choice, not a plan that is out.
+        self.held = {} if google_ok else {"agy": "this repository is not on the list of work that may go to Google"}
+        self.moved: list[str] = []         # why single calls went to their fallback, in order
         self.environ = dict(os.environ if environ is None else environ)
         self._run = run or run_child
         self._find = find or find_tool
@@ -215,23 +267,34 @@ class PlanClient:
         self._claude_first_lock = threading.Lock()
         self._claude_cleared = False
         self._plugins_off = set(CLAUDE_BUILTIN_PLUGINS)
+        self._agy_stopped: str | None = None
 
     def available_tools(self) -> list[str]:
-        return [t for t in TOOLS if self._find(t, self.environ)]
+        """The tools found here that can hold a whole run."""
+        return [t for t in MAIN_TOOLS if self._find(t, self.environ)]
+
+    def chain(self, model) -> list[Route]:
+        """Who may answer for this model name, in order: its route, then the fallbacks."""
+        route, found = self.config.route(model), []
+        while route:
+            found.append(route)
+            route = route.fallback
+        return [r for r in found if r.tool not in self.held]
 
     def _scrub(self, text):
         for secret in self._secrets:
             text = text.replace(secret, "<redacted>")
         return text
 
-    def _failure(self, tool: str, text: str) -> PlanError:
-        """A tool's failure text as an error, naming the two failures a person can act on."""
+    def _failure(self, tool: str, text: str, other=PlanError) -> PlanError:
+        """A tool's failure text as an error, naming the two failures a person can act on. `other` is
+        the error for the rest."""
         short = self._scrub(" ".join(str(text).split()))[:300]
         if _LIMIT_WORDS.search(text):
             return ToolOut(f"{tool}: plan limit reached ({short})")
         if _LOGIN_WORDS.search(text):
             return ToolOut(f"{tool}: not logged in ({short}). Run `{_LOGIN_COMMAND[tool]}`.")
-        return PlanError(f"{tool}: {short}")
+        return other(f"{tool}: {short}")
 
     def complete(self, model, system, user, **kwargs):
         return self.answer(model, system, user, **kwargs)[0]
@@ -239,21 +302,24 @@ class PlanClient:
     def answer(self, model, system, user, *, json_mode=True, task_type="chat",
                max_completion_tokens=None) -> tuple[str, Route]:
         """The reply, and the route that really gave it."""
-        route = self.config.route(model)
-        if route is None:
+        if self.config.route(model) is None:
             raise PlanError(f"no route for model {model!r}; add one under [settings.plans] in panels.toml")
         system_text = self._scrub(system) + (JSON_ONLY if json_mode else "")
         user_text = self._scrub(user)
-        try:
-            return self._ask(route, system_text, user_text), route
-        except ToolOut as exc:
-            if route.fallback is None:
-                raise
-            first = exc
-        try:
-            return self._ask(route.fallback, system_text, user_text), route.fallback
-        except PlanError as exc:
-            raise type(exc)(f"{first}; then {exc}") from None
+        failed = []
+        for route in self.chain(model):
+            try:
+                return self._ask(route, system_text, user_text), route
+            except (ToolOut, CallMoved) as exc:
+                failed.append(exc)
+                if isinstance(exc, CallMoved):
+                    self.moved.append(str(exc))
+            except PlanError as exc:
+                failed.append(exc)
+                break
+        if not failed:
+            raise PlanError(f"no tool may answer for model {model!r} here ({'; '.join(self.held.values())})")
+        raise type(failed[-1])("; then ".join(map(str, failed))) from None
 
     def _ask(self, route: Route, system_text: str, user_text: str) -> str:
         with self._slots:
@@ -263,7 +329,7 @@ class PlanClient:
                 tool_path = self._find(route.tool, self.environ)
                 if not tool_path:
                     raise ToolOut(f"{route.tool}: command not found on PATH or in the usual places")
-                call = self._claude if route.tool == "claude" else self._codex
+                call = {"claude": self._claude, "codex": self._codex, "agy": self._agy}[route.tool]
                 return call(tool_path, route, system_text, user_text)
             except ToolOut as exc:
                 self.out.setdefault(route.tool, str(exc))
@@ -655,6 +721,71 @@ class PlanClient:
         return text
 
 
+    # --- agy ------------------------------------------------------------------------------
+
+    def _agy(self, tool_path, route, system_text, user_text) -> str:
+        if self._agy_stopped:
+            raise PlanError(self._agy_stopped)
+        with _workspace() as (_root, cwd):
+            agents = Path(cwd) / ".agents" / "agents"
+            agents.mkdir(parents=True)
+            (agents / f"{_AGY_AGENT}.md").write_text(_AGY_AGENT_HEAD + system_text, encoding="utf-8")
+            argv = [tool_path, "--model", route.model, "--agent", _AGY_AGENT,
+                    "--input-format", "stream-json", "--output-format", "stream-json",
+                    "--disable-slash-commands", "--settings", json.dumps(_AGY_SETTINGS),
+                    "--print-timeout", f"{max(1, route.timeout - _AGY_STOP_EARLY)}s"]
+            message = json.dumps({"event": "user", "message": {"content": user_text}}) + "\n"
+            env = self._child_env(tool_path)
+            try:
+                done = self._call("agy", route.timeout, argv, input=message, env=env, cwd=cwd)
+            except PlanError as exc:
+                raise CallMoved(str(exc)) from None
+            events = list(_json_lines(done.stdout))
+            self._forget_agy(tool_path, events, env, cwd)
+        return self._read_agy(done, events, route)
+
+    def _forget_agy(self, tool_path, events, env, cwd) -> None:
+        """agy keeps every conversation on disk and has no switch for it. Delete this one: its own
+        `clean` leaves the transcript in brain/, so that folder goes too. Best effort."""
+        try:
+            found = str(uuid.UUID(next(e["conversation_id"] for e in events if e.get("conversation_id"))))
+        except (StopIteration, ValueError):
+            return
+        with contextlib.suppress(PlanError):
+            self._call("agy", _DEBUG_TIMEOUT, [tool_path, "conversations", "clean", "--yes", found],
+                       input="", env=env, cwd=cwd)
+        if env.get("HOME"):
+            shutil.rmtree(Path(env["HOME"]) / _AGY_HOME / "brain" / found, ignore_errors=True)
+
+    def _read_agy(self, done, events, route) -> str:
+        def last(kind) -> dict:
+            found = [e.get(kind) for e in events if e.get("event") == kind]
+            return found[-1] if found and isinstance(found[-1], dict) else {}
+        init, result = last("init"), last("result")
+        steps = {str((e.get("step_update") or {}).get("step_type")) for e in events if e.get("event") == "step_update"}
+        # What the child did and who it was, whatever the reply says. A wrong answer here is a changed
+        # tool, so no later seat is sent to it and the seat fails where a person sees it.
+        if steps - set(_AGY_PLAIN_STEPS):
+            self._agy_stopped = f"agy: child used a tool ({', '.join(sorted(steps - set(_AGY_PLAIN_STEPS)))}); reply refused"
+        elif init and (init.get("agent"), init.get("model")) != (_AGY_AGENT, route.model):
+            self._agy_stopped = (f"agy: ran agent {init.get('agent')!r} on model {init.get('model')!r}, not the "
+                                 "locked-down seat it was asked for; reply refused")
+        if self._agy_stopped:
+            raise PlanError(self._agy_stopped)
+        reason = result.get("finished_reason")
+        if reason == "print_timeout":         # agy calls this a success, with half a reply or none
+            raise CallMoved(f"agy: timed out after {max(1, route.timeout - _AGY_STOP_EARLY)}s")
+        if done.returncode != 0 or result.get("status") != "SUCCESS" or reason:
+            raise self._failure("agy", result.get("error") or done.stderr or reason or f"exit {done.returncode}",
+                                other=CallMoved)
+        if not init:
+            raise PlanError("agy: no setup report in the reply, so its isolation cannot be proved; refused")
+        text = str(result.get("response") or "")
+        if not text.strip():
+            raise CallMoved("agy: empty reply")
+        return text
+
+
 # --- one run ---------------------------------------------------------------------------------
 
 def _failure_text(reason: str) -> str:
@@ -694,7 +825,9 @@ class RunReport:
     panel: str
     rows: list
     families: list          # the model families whose answers this report really rests on
-    out: dict = field(default_factory=dict)    # tool -> why its calls went to the other plan
+    out: dict = field(default_factory=dict)    # tool -> why its calls went to another plan
+    moved: list = field(default_factory=list)  # why single calls went to their fallback
+    held: list = field(default_factory=list)   # why a tool this panel names was not used, by choice
     chair_failed: bool = False
     incomplete: str | None = None   # why this run is not a usable result; None when it is
 
@@ -719,7 +852,7 @@ class RunClient:
         return None
 
     def complete(self, model, system, user, **kwargs):
-        route = self.plans.config.route(model)
+        route = next(iter(self.plans.chain(model)), None)
         with self._lock:                       # what was asked, until an answer says who gave it
             self._asked.setdefault((model, system), route.label if route else "no route")
         text, used = self.plans.answer(model, system, user, **kwargs)
@@ -765,8 +898,13 @@ class RunClient:
         answered = [row for row in rows if not row.failed and row.label != "Router" and row.where != "not reached"]
         families = list(dict.fromkeys(_family(where) for row in answered for where in row.where.split(" + ")))
         return RunReport(panel=panel.name, rows=rows, families=families, out=dict(self.plans.out),
+                         moved=list(self.plans.moved), held=self._held(panel),
                          chair_failed=chair_error is not None,
                          incomplete=incomplete or _why_incomplete(rows, chair_error))
+
+    def _held(self, panel) -> list[str]:
+        first = {route.tool for route in (self.plans.config.route(m.model) for m in panel.members) if route}
+        return [f"{_FAMILIES[tool]} was not used: {why}" for tool, why in self.plans.held.items() if tool in first]
 
     def _log_record(self, *, panel, seats, ok, failed, chair_ok) -> dict:
         return {"time": self._now().isoformat(timespec="seconds"), "command": self.command, "panel": panel,

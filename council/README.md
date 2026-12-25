@@ -1,7 +1,7 @@
 # council
 
-A multi-model council that runs on the owner's Claude and ChatGPT plans, through the `claude` and
-`codex` command-line tools. Fan a question/artifact out to a panel of personas, then a "chair" model
+A multi-model council that runs on the owner's ChatGPT, Claude and Google plans, through the `codex`,
+`claude` and `agy` command-line tools. Fan a question/artifact out to a panel of personas, then a "chair" model
 synthesizes a recommendation with typed disagreements. Members answer in
 parallel, blind to each other, so their agreement is meaningful.
 
@@ -11,7 +11,8 @@ parallel, blind to each other, so their agreement is meaningful.
     # or: pip install -e .
 
 There is no API key. It needs `claude` (logged in with `claude auth login`) and `codex` (logged in with
-`codex login`) on this machine, each on its plan. One of the two is enough for a reduced panel.
+`codex login`) on this machine, each on its plan. One of the two is enough for a reduced panel. `agy`
+(logged in with `agy login`) adds the Google seat; it cannot hold a run alone.
 
 ## Use
 
@@ -45,9 +46,11 @@ out during a sweep, the report says INCOMPLETE and the command exits 3. Nothing 
 
 ## Panels
 
-`code-review` · `decision` · `brainstorm` · `red-team`. Two model families answer (OpenAI and
-Claude), and the Adversary is always a non-Claude model for genuine independence, because most
-changes here are written by Claude. `code-review` runs all three seats and its chair on Codex. Edit `council/panels.toml` (or drop a `~/.config/council/panels.toml`
+`code-review` · `decision` · `brainstorm` · `red-team` · `spec-review`. Three model families can answer:
+OpenAI, Claude and Google. Every panel has one Google seat (Gemini 4 Neon), used only for repositories
+on its list; see "The Google seat" below. The Adversary is always on Codex, because most changes here are
+written by Claude. In `code-review` the Security Officer is the Google seat, and the other two seats and
+the chair run on Codex. Edit `council/panels.toml` (or drop a `~/.config/council/panels.toml`
 override) to change personas/models or add seats. A personal file from before 0.7 needs the chair names
 `claude-chair` and `codex-chair`: an old chair name is answered by the ordinary seat model.
 
@@ -89,8 +92,8 @@ See `docs/council-audit-2026-06-25.md` for the failure modes this replaced.
 ## The plans: who answers, and what happens at a limit
 
 `[settings.plans]` in `panels.toml` maps each seat, chair and router name to a tool, a model, an effort
-and a timeout, plus a `fallback` on the other plan. `tests/test_council_plans_run.py` walks every panel
-and fails on a missing route or a Claude Adversary.
+and a timeout, plus a `fallback` on another plan. `tests/test_council_plans_run.py` walks every panel
+and fails on a missing route, a Claude Adversary or a panel without its Google seat.
 
 **One plan is out.** That means: its limit is reached, or its tool is missing, or its login is not the
 plan. The call that found out runs again on the fallback, and later calls in the same run go straight
@@ -99,10 +102,18 @@ plan that is out and why, and lists the model that really answered for each seat
 still counts as a council review. With Codex out that means Claude alone reviews, the Adversary
 included, so read it with that in mind.
 
-**Nothing else changes the model.** A timeout, a refused reply, a broken reply or a child that is not
-isolated is a failed seat.
+**Nothing else changes the model on Codex or Claude.** A timeout, a refused reply, a broken reply or a
+child that is not isolated is a failed seat.
 
-**Both plans are out.** Every call fails, and the run is incomplete.
+**The Google seat.** It falls back to Codex, then Claude, and has one more rule: a slow, blocked or broken
+call moves to the fallback too. The report is then marked `REDUCED PANEL` with the reason. A reply from a
+child that was not locked down is still a failed seat. Google gets work only from repositories on the
+list `google_repos` in `panels.toml`, or in `~/.config/council/google-repos.txt` (one name per line), and only
+when the working directory and every file on the command line are in one. Otherwise the seat runs on Codex and
+the report says so; that is not a reduced panel. Text on stdin is judged by the working directory alone.
+Tests, terms and reasons: `docs/council-neon-seat-2026-12-25.md`.
+
+**Codex and Claude are both out.** The chair cannot answer, and the run is incomplete.
 
 **Exit codes.** 0 is a usable result. 3 is `INCOMPLETE`: every seat failed, at least half failed (the bar
 `run_pr_review` fails closed on), the chair failed, or neither tool was found. 2 is a usage error.
@@ -118,7 +129,7 @@ session, and an environment built from an allow list. The login is checked befor
 call of each tool, each run: a login that is not the plan is not used. Codex's prompt is previewed
 once per model per run, and Claude's reply carries its own setup. Either way a child that is not
 isolated is refused. These checks fail closed, so a tool update can stop a run outright, with the
-reason in the message. After updating `claude` or `codex`, run the live proof:
+reason in the message. After updating `claude`, `codex` or `agy`, run the live proof:
 
     COUNCIL_LIVE=1 python3 -m pytest tests/test_council_plans_live.py -q
 

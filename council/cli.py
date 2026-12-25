@@ -15,9 +15,18 @@ from .synthesize import synthesize
 from .render import render_markdown, render_run_banner, render_terminal
 
 
-def _build_client(cmd: str, settings):
-    """The client for one real command: the claude and codex tools, on the owner's plans."""
-    return plans.RunClient(plans.PlanClient(plans.PlanConfig.from_settings(settings)), command=cmd)
+def _build_client(cmd: str, settings, paths=()):
+    """The client for one real command, on the owner's plans. `paths` are the files it will read: they
+    and the working directory decide if this work may go to Google."""
+    config = plans.PlanConfig.from_settings(settings)
+    google_ok = plans.google_allowed_for(config, os.getcwd(), paths)
+    return plans.RunClient(plans.PlanClient(config, google_ok=google_ok), command=cmd)
+
+
+def _input_paths(args) -> list[str]:
+    """Every file or directory this command was told to read. `-` is stdin."""
+    found = [getattr(args, "path", None), *(getattr(args, "file", None) or []), *(getattr(args, "files", None) or [])]
+    return [p for p in found if p and p != "-"]
 
 
 def _gather_context(question: str, files: list[str], cap: int) -> str:
@@ -216,7 +225,7 @@ def main(argv=None, *, _settings: Settings = None, _panels=None, _client=None) -
         if os.environ.get("BACKLOG_RUN") == "1":     # the runner reviews the work itself, outside the session
             print("council: refused inside a backlog-run worker session (BACKLOG_RUN=1).", file=sys.stderr)
             return 2
-        client = _build_client(args.cmd, settings)
+        client = _build_client(args.cmd, settings, _input_paths(args))
         with plans.child_cleanup():
             return _dispatch(args, settings, panels, client)
     return _dispatch(args, settings, panels, client)

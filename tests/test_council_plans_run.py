@@ -20,7 +20,7 @@ from council.config import Settings, load_panels
 from council.engine import run_panel
 from council.models import Member, Panel
 from council.plans import PlanClient, PlanConfig, RunClient
-from tests.test_council_plans_client import FakeRun, _alive, claude_stream, codex_stream
+from tests.test_council_plans_client import FakeRun, _alive, agy_stream, claude_stream, codex_stream
 
 REPO = Path(__file__).parents[1]
 CHAIR_REPLY = {"recommendation": "ship it", "confidence": 8}
@@ -56,8 +56,13 @@ def chair_or_seat(call, *, seat=SEAT_REPLY, chair=CHAIR_REPLY, compare_chair=Non
     """What the fake tools answer: the chair for a chair's model, a seat for the rest."""
     chair_model = "gpt-chair" in call.argv or "claude-chair" in call.argv
     text = json.dumps((compare_chair or chair) if chair_model else seat)
-    stream = claude_stream(text) if _tool(call) == "claude" else codex_stream(text)
-    return SimpleNamespace(returncode=0, stdout=stream, stderr="")
+    return SimpleNamespace(returncode=0, stdout=stream_for(call, text), stderr="")
+
+
+def stream_for(call, text):
+    if _tool(call) == "agy":
+        return agy_stream(text, model=call.argv[call.argv.index("--model") + 1])
+    return claude_stream(text) if _tool(call) == "claude" else codex_stream(text)
 
 
 def _tool(call):
@@ -79,10 +84,10 @@ def with_limit(*out):
     return FakeRun(on_exec=on_exec)
 
 
-def make_run(home, *, run=None, find=None, command="review", environ=None):
+def make_run(home, *, run=None, find=None, command="review", environ=None, routes=ROUTES, google_ok=False):
     run = run or tool_run()
     env = {"PATH": "/usr/bin", "HOME": str(home), "LANG": "C.UTF-8", **(environ or {})}
-    client = PlanClient(PlanConfig(routes=ROUTES), environ=env, run=run,
+    client = PlanClient(PlanConfig(routes=routes), environ=env, run=run, google_ok=google_ok,
                         find=find or (lambda name, environ: f"/opt/{name}"))
     return RunClient(client, command=command), run
 
@@ -191,6 +196,136 @@ def test_both_plans_out_is_never_a_pass(home, capsys):
     assert rc == plans.EXIT_INCOMPLETE
     assert "INCOMPLETE" in out.splitlines()[0]
     assert "all 3 seats failed" in err and "not a passed review" in err
+
+
+# --- the Google seat --------------------------------------------------------------------------
+
+NEON_ROUTES = [{"match": "neon-seat", "tool": "agy", "model": "gemini-seat", "timeout": 200,
+                "fallback": {"tool": "codex", "model": "gpt-seat",
+                             "fallback": {"tool": "claude", "model": "claude-seat"}}}, *ROUTES]
+NEON_PANEL = Panel("code-review", "review", [Member("Eng Manager", "codex-seat", "you are eng"),
+                                             Member("Security Officer", "neon-seat", "you are security"),
+                                             Member("Adversary", "codex-seat", "you are adversary")],
+                   chair_model="codex-chair")
+
+
+def agy_answers(**kw):
+    """agy gives this reply (a string is a crash, "slow" is our own time limit); the others work."""
+    def on_exec(call):
+        if _tool(call) != "agy":
+            return chair_or_seat(call)
+        if kw.get("slow"):
+            raise subprocess.TimeoutExpired(call.argv, call.timeout)
+        return SimpleNamespace(returncode=kw.get("rc", 0), stderr=kw.get("stderr", ""),
+                               stdout=kw["stdout"] if "stdout" in kw else agy_stream(json.dumps(SEAT_REPLY)))
+    return FakeRun(on_exec=on_exec)
+
+
+def neon_run(home, run, *, google_ok=True):
+    return make_run(home, run=run, routes=NEON_ROUTES, google_ok=google_ok)
+
+
+def test_three_families_answer_when_google_may_be_used(home, capsys):
+    client, _ = neon_run(home, agy_answers())
+    rc, out, _ = run_cli(ask(), client, capsys, panel=NEON_PANEL)
+    banner = banner_of(out)
+    assert rc == 0 and "Council run" in out.splitlines()[0]
+    assert "Security Officer: agy/gemini-seat" in banner
+    assert "Model families that answered: 2 (OpenAI, Google)" in banner
+
+
+SIGNED_OUT = {"rc": 1, "stdout": "", "stderr": "authentication required. Run 'agy' to log in"}
+AT_LIMIT = {"rc": 1, "stdout": agy_stream("", status="ERROR", error="429 weekly quota exhausted")}
+
+
+@pytest.mark.parametrize("reply,why,out_tools", [
+    (SIGNED_OUT, "Out: agy: not logged in", ["agy"]),
+    (AT_LIMIT, "Out: agy: plan limit reached", ["agy"]),
+    ({"slow": True}, "One call moved: agy: timed out after 200s", []),
+    ({"stdout": agy_stream("half", finished_reason="print_timeout")}, "One call moved: agy: timed out after 185s", []),
+    ({"rc": 3, "stdout": agy_stream("", status="ERROR", error="blocked by content safety filters")},
+     "One call moved: agy: blocked by content safety filters", []),
+])
+def test_a_google_seat_that_cannot_answer_is_replaced_and_marked(home, capsys, reply, why, out_tools):
+    client, _ = neon_run(home, agy_answers(**reply))
+    rc, out, err = run_cli(ask(), client, capsys, panel=NEON_PANEL)
+    assert (rc, err) == (0, "")
+    banner = banner_of(out)
+    assert "COUNCIL RUN, REDUCED PANEL" in out.splitlines()[0]
+    assert why in banner and "It counts as a council review" in banner
+    assert "Security Officer: codex/gpt-seat" in banner and "(failed)" not in banner
+    assert "#### Security Officer · codex/gpt-seat" in out
+    assert _log_rows()[-1]["out"] == out_tools
+
+
+def test_where_google_may_not_be_used_it_never_starts_and_the_run_is_a_normal_one(home, capsys):
+    client, run = neon_run(home, agy_answers(), google_ok=False)
+    rc, out, _ = run_cli(ask(), client, capsys, panel=NEON_PANEL)
+    banner = banner_of(out)
+    assert rc == 0 and not run.execs("agy")
+    assert "Council run" in out.splitlines()[0]                 # a choice, not a plan that is out
+    assert "Google was not used: this repository is not on the list" in banner
+    assert "Security Officer: codex/gpt-seat" in banner
+
+
+def test_without_google_and_with_codex_out_claude_still_answers(home, capsys):
+    client, _ = neon_run(home, with_limit("codex"), google_ok=False)
+    rc, out, _ = run_cli(ask(), client, capsys, panel=NEON_PANEL)
+    assert rc == 0 and "Security Officer: claude/claude-seat" in banner_of(out)
+
+
+def test_agy_alone_cannot_hold_a_run(home, capsys):
+    client, run = make_run(home, routes=NEON_ROUTES, google_ok=True,
+                           find=lambda name, environ: "/opt/agy" if name == "agy" else None)
+    assert run_cli(ask(), client, capsys, panel=NEON_PANEL)[0] == plans.EXIT_INCOMPLETE
+    assert run.calls == []
+
+
+@pytest.fixture
+def repos(tmp_path):
+    for name in ("open", "private"):
+        (tmp_path / name).mkdir()
+        subprocess.run(["git", "init", "-q", str(tmp_path / name)], check=True)
+        (tmp_path / name / "f.py").write_text("x")
+    (tmp_path / "loose.diff").write_text("x")
+    return tmp_path
+
+
+@pytest.mark.parametrize("cwd,paths,allowed", [
+    ("open", [], True),
+    ("open", ["open/f.py"], True),
+    ("private", [], False),
+    ("open", ["private/f.py"], False),              # from an allowed folder, someone else's file
+    ("private", ["open/f.py"], False),
+    ("open", ["open/f.py", "private/f.py"], False),
+    ("open", ["loose.diff"], False),                # nothing says whose it is
+    (".", [], False),                               # not a repository
+])
+def test_work_goes_to_google_only_from_a_listed_repository(repos, monkeypatch, cwd, paths, allowed):
+    monkeypatch.setenv("HOME", str(repos))
+    config = PlanConfig(google_repos=["open"])
+    assert plans.google_allowed_for(config, repos / cwd, [repos / p for p in paths]) is allowed
+
+
+def test_the_owners_own_file_adds_a_repository(repos, monkeypatch):
+    monkeypatch.setenv("HOME", str(repos))
+    assert not plans.google_allowed(PlanConfig(), "private")
+    (repos / ".config" / "council").mkdir(parents=True)
+    (repos / ".config" / "council" / "google-repos.txt").write_text("# mine\nprivate\n")
+    assert plans.google_allowed(PlanConfig(), "private")
+    assert not plans.google_allowed(PlanConfig(), "other") and not plans.google_allowed(PlanConfig(), None)
+
+
+@pytest.mark.parametrize("argv,seen", [
+    (["review", "a.py"], ["a.py"]), (["review", "-"], []), (["review", "--diff"], []), (["sweep", "src"], ["src"]),
+    (["ask", "q", "--file", "a.py", "--file", "-"], ["a.py"]), (["compare", "--task", "t", "a.py", "b.py"], ["a.py", "b.py"]),
+])
+def test_every_file_a_command_names_is_checked_before_a_client_exists(monkeypatch, argv, seen):
+    asked = []
+    monkeypatch.setattr(cli, "_build_client", lambda cmd, settings, paths=(): asked.extend(paths))
+    monkeypatch.setattr(cli, "_dispatch", lambda *a: 0)
+    assert cli.main(argv) == 0
+    assert asked == seen
 
 
 # --- exit codes -------------------------------------------------------------------------------
@@ -325,8 +460,7 @@ def world(monkeypatch, home):
     def reply(call):
         chair = "high" in " ".join(call.argv)           # packaged chairs run at high effort
         text = json.dumps(CHAIR_REPLY if chair else {**SEAT_REPLY, "panel": "decision"})
-        return SimpleNamespace(returncode=0, stderr="",
-                               stdout=claude_stream(text) if _tool(call) == "claude" else codex_stream(text))
+        return SimpleNamespace(returncode=0, stderr="", stdout=stream_for(call, text))
     run = FakeRun(on_exec=reply, catalog=json.dumps({"models": [{"slug": s} for s in slugs]}))
     monkeypatch.setattr(plans, "run_child", run)
     monkeypatch.setattr(plans, "find_tool", lambda name, environ: f"/opt/{name}")
@@ -346,7 +480,7 @@ def test_every_command_runs_on_the_plans_with_no_key_in_the_environment(world, c
     monkeypatch.setattr("sys.stdin", io.StringIO("some change"))
     assert cli.main(["review", "-", "--format", "md"]) == 0
     assert "Chair: codex/" in capsys.readouterr().out
-    assert {_tool(c) for c in world.execs()} == {"claude", "codex"}
+    assert {_tool(c) for c in world.execs()} == {"claude", "codex", "agy"}     # this repository is on Google's list
 
 
 @pytest.mark.parametrize("value", ["off", "auto", "force", "sometimes"])
@@ -449,19 +583,24 @@ def test_every_panel_seat_chair_and_router_has_a_route_and_the_rules_hold():
         assert panel.members, name
         for member in panel.members:
             route = config.route(member.model)
-            assert route.tool == member.model.partition("-")[0], f"{name}/{member.name}"
+            kind = member.model.partition("-")[0]
+            assert route.tool == {"neon": "agy"}.get(kind, kind), f"{name}/{member.name}"
             if "adversary" in member.name.lower():
-                assert route.tool != "claude", f"{name}/{member.name} must stay non-Claude"
+                assert route.tool == "codex", f"{name}/{member.name} must stay non-Claude"
+        assert sum(config.route(m.model).tool == "agy" for m in panel.members) == 1, f"{name}: one Google seat"
         chair = config.route(panel.chair_model or settings.chair_model)
         assert chair.tool == ("codex" if name == "code-review" else "claude"), name
     assert config.route(settings.router_model).effort == "low"
 
 
-def test_every_packaged_route_falls_back_to_the_other_plan():
+def test_every_packaged_route_can_reach_both_claude_and_codex():
+    """Whichever one is out, or where Google may not be used, somebody is left to answer."""
     _settings, _panels, config = _packaged()
+    held, free = PlanClient(config, environ={}), PlanClient(config, environ={}, google_ok=True)
     for raw in config.routes:
-        route = config.route(raw["match"])
-        assert route.fallback and route.fallback.tool != route.tool, raw["match"]
+        tools = [route.tool for route in held.chain(raw["match"])]
+        assert sorted(tools) == ["claude", "codex"], raw["match"]
+        assert [route.tool for route in free.chain(raw["match"])][-2:] == tools, raw["match"]
 
 
 def test_chairs_are_a_stronger_model_than_the_seats_and_the_router_is_the_cheapest():

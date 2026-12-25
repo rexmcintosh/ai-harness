@@ -1,5 +1,5 @@
-"""The plan client: complete() through the `claude` and `codex` command-line tools on the owner's
-plans, and the move to the other plan when one is out. Subprocess is faked here; the live proof is
+"""The plan client: complete() through the `claude`, `codex` and `agy` command-line tools on the
+owner's plans, and the move to another plan when one is out. Subprocess is faked here; the live proof is
 in docs/council-backup-mode-2026-11-04.md."""
 import contextlib
 import json
@@ -57,6 +57,19 @@ def codex_stream(text="{\"ok\": true}", *, extra_items=(), failed=None):
     return "\n".join(json.dumps(e) for e in events) + "\n"
 
 
+AGY_SESSION = "28c9418f-5448-4316-9407-6c73e89e981c"
+
+
+def agy_stream(text="{\"ok\": true}", *, agent="council-seat", model="gemini-seat", steps=(), status="SUCCESS",
+               error=None, finished_reason=None, session=AGY_SESSION):
+    events = [{"event": "init", "conversation_id": session, "init": {"agent": agent, "model": model, "tools": ["x"] * 60}}]
+    events += [{"event": "step_update", "step_update": {"step_type": kind, "state": "DONE"}}
+               for kind in ("user_input", *steps, "agent_response")]
+    result = {"conversation_id": session, "status": status, "response": text}
+    result.update({k: v for k, v in (("error", error), ("finished_reason", finished_reason)) if v})
+    return "\n".join(json.dumps(e) for e in [*events, {"event": "result", "result": result}]) + "\n"
+
+
 def clean_prompt_input(system="sys"):
     return json.dumps([{"type": "message", "role": "developer", "content": [{"text": system}]},
                        {"type": "message", "role": "user", "content": [{"text": "hello"}]}])
@@ -66,19 +79,22 @@ class FakeRun:
     """Stands in for the real child runner. Records what each child would have seen, while
     the temp directories still exist."""
 
-    def __init__(self, *, claude=None, codex=None, catalog=None, prompt_input=None, on_exec=None, auth_status=None):
+    def __init__(self, *, claude=None, codex=None, agy=None, catalog=None, prompt_input=None, on_exec=None, auth_status=None):
         self.auth_status = (json.dumps({"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty"})
                             if auth_status is None else auth_status)
         self.claude = claude if claude is not None else claude_stream()
         self.codex = codex if codex is not None else codex_stream()
+        self.agy = agy if agy is not None else agy_stream()
         self.catalog = json.dumps(CATALOG) if catalog is None else catalog
         self.prompt_input = clean_prompt_input() if prompt_input is None else prompt_input
         self.on_exec = on_exec
         self.calls = []
         self.lock = threading.Lock()
 
-    def _files(self, argv, env):
+    def _files(self, argv, env, cwd):
         seen = {}
+        if "--agent" in argv:
+            seen["agy_system"] = (Path(cwd) / ".agents" / "agents" / f"{argv[argv.index('--agent') + 1]}.md").read_text()
         for arg in argv:
             for prefix, name in (('model_instructions_file="', "codex_system"),
                                  ('model_catalog_json="', "codex_catalog")):
@@ -94,7 +110,7 @@ class FakeRun:
 
     def __call__(self, argv, *, input=None, env=None, cwd=None, timeout=None):
         call = SimpleNamespace(argv=list(argv), input=input, env=dict(env), cwd=cwd, timeout=timeout,
-                               cwd_listing=os.listdir(cwd), files=self._files(argv, env))
+                               cwd_listing=os.listdir(cwd), files=self._files(argv, env, cwd))
         with self.lock:
             self.calls.append(call)
         tool = Path(argv[0]).name
@@ -104,14 +120,16 @@ class FakeRun:
             return SimpleNamespace(returncode=0, stdout=self.prompt_input, stderr="")
         if argv[1:3] == ["auth", "status"]:
             return SimpleNamespace(returncode=0, stdout=self.auth_status, stderr="")
+        if argv[1:3] == ["conversations", "clean"]:
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
         if self.on_exec:
             result = self.on_exec(call)
             if result is not None:
                 return result
-        return SimpleNamespace(returncode=0, stdout=self.claude if tool == "claude" else self.codex, stderr="")
+        return SimpleNamespace(returncode=0, stdout=getattr(self, tool), stderr="")
 
     def execs(self, tool=None):
-        return [c for c in self.calls if c.argv[1] not in ("debug", "auth")
+        return [c for c in self.calls if c.argv[1] not in ("debug", "auth", "conversations")
                 and (tool is None or Path(c.argv[0]).name == tool)]
 
 
@@ -185,7 +203,7 @@ def test_model_without_a_route_is_a_seat_failure_not_a_guess(home):
         client.complete("grok-4-3", "s", "u")
 
 
-def test_route_rejects_a_tool_that_is_not_claude_or_codex():
+def test_route_rejects_an_unknown_tool():
     with pytest.raises(ValueError):
         PlanConfig(routes=[{"match": "*", "tool": "bash", "model": "x"}]).route("anything")
 
@@ -1172,3 +1190,107 @@ def test_find_tool_falls_back_to_the_usual_install_places(tmp_path, rel):
     tool.write_text("#!/bin/sh\n")
     tool.chmod(0o755)
     assert find_tool("claude", {"PATH": "/nonexistent", "HOME": str(tmp_path)}) == str(tool)
+
+
+# --- agy, the Google seat ---------------------------------------------------------------------
+
+AGY_ROUTES = [{"match": "neon-seat", "tool": "agy", "model": "gemini-seat", "timeout": 200,
+               "fallback": {"tool": "codex", "model": "gpt-seat"}}]
+
+
+def make_agy(home, run, *, routes=AGY_ROUTES, **kw):
+    return PlanClient(PlanConfig(routes=routes), environ={"PATH": "/usr/bin:/bin", "HOME": str(home), **kw.pop("environ", {})},
+                      run=run, find=lambda name, environ: f"/opt/{name}/bin/{name}", google_ok=True)
+
+
+def test_agy_gets_the_prompt_on_stdin_and_a_locked_down_agent(home):
+    run = FakeRun()
+    client = make_agy(home, run, environ={"GEMINI_API_KEY": "gk-secret-1", "GOOGLE_API_KEY": "gk-secret-2"})
+    text, route = client.answer("neon-seat", "PERSONA", "THE-DIFF gk-secret-1")
+    assert (text, route.label) == ('{"ok": true}', "agy/gemini-seat")
+    [call] = run.execs("agy")
+    assert json.loads(call.input) == {"event": "user", "message": {"content": "THE-DIFF <redacted>"}}
+    assert call.input.count("\n") == 1                  # one line is one message
+    assert not any("THE-DIFF" in a or "PERSONA" in a for a in call.argv) and "-p" not in call.argv
+    head, _, body = call.files["agy_system"].partition("\n---\n")
+    assert "tools: []" in head and "excludeDefaultComponents: true" in head
+    assert body.startswith("PERSONA")
+    settings = json.loads(call.argv[call.argv.index("--settings") + 1])
+    assert settings["useG1Credits"] is False
+    assert {"read_file(*)", "write_file(*)", "command(*)", "mcp(*)"} <= set(settings["permissions"]["deny"])
+    assert set(call.env) <= {"PATH", "HOME", "LANG"}
+    assert call.cwd_listing == [".agents"] and not os.path.exists(call.cwd)
+
+
+def test_agy_ends_by_itself_before_the_route_timeout(home):
+    run = FakeRun()
+    make_agy(home, run).complete("neon-seat", "s", "u")
+    [call] = run.execs("agy")
+    assert call.timeout == 200 and call.argv[call.argv.index("--print-timeout") + 1] == "185s"
+
+
+@pytest.mark.parametrize("reply", [agy_stream(), agy_stream("", status="ERROR", error="service error")])
+def test_the_agy_session_is_deleted_whatever_the_reply(home, reply):
+    brain = home / ".gemini" / "antigravity-cli" / "brain"
+    for name in (AGY_SESSION, "another-session"):
+        (brain / name).mkdir(parents=True)
+    run = FakeRun(agy=reply)
+    make_agy(home, run).complete("neon-seat", "s", "u")
+    assert ["conversations", "clean", "--yes", AGY_SESSION] in [c.argv[1:] for c in run.calls]
+    assert os.listdir(brain) == ["another-session"]
+
+
+@pytest.mark.parametrize("session", ["../../..", "", "."])
+def test_a_strange_session_name_deletes_nothing(home, session):
+    (home / ".gemini" / "antigravity-cli" / "brain").mkdir(parents=True)
+    run = FakeRun(agy=agy_stream(session=session))
+    make_agy(home, run).complete("neon-seat", "s", "u")
+    assert (home / ".gemini" / "antigravity-cli" / "brain").exists()
+    assert not [c for c in run.calls if "clean" in c.argv]
+
+
+@pytest.mark.parametrize("reply,word", [
+    (agy_stream(steps=["tool"]), "used a tool"),
+    (agy_stream(steps=["something_new"]), "used a tool"),
+    (agy_stream(agent="default"), "not the locked-down seat"),
+    (agy_stream(model="gemini-other"), "not the locked-down seat"),
+])
+def test_an_agy_child_that_was_not_locked_down_is_refused_and_not_asked_again(home, reply, word):
+    run = FakeRun(agy=reply)
+    client = make_agy(home, run)
+    for _ in range(2):
+        with pytest.raises(PlanError, match=word):          # a failed seat: no quiet move to the fallback
+            client.complete("neon-seat", "s", "u")
+    assert len(run.execs("agy")) == 1 and not run.execs("codex")
+
+
+def test_an_agy_reply_without_a_setup_report_is_refused(home):
+    reply = "\n".join(line for line in agy_stream().splitlines() if '"init"' not in line)
+    with pytest.raises(PlanError, match="no setup report"):
+        make_agy(home, FakeRun(agy=reply)).complete("neon-seat", "s", "u")
+
+
+def test_a_slow_agy_call_moves_alone_and_the_next_call_asks_agy_again(home):
+    run = FakeRun(agy=agy_stream("half a rep", finished_reason="print_timeout"))
+    client = make_agy(home, run)
+    assert client.answer("neon-seat", "s", "u")[1].tool == "codex"
+    run.agy = agy_stream()
+    assert client.answer("neon-seat", "s", "u")[1].tool == "agy"
+    assert client.moved == ["agy: timed out after 185s"] and client.out == {}
+
+
+def test_agy_without_a_working_fallback_reports_both_reasons(home):
+    run = FakeRun(agy=agy_stream(""), codex=codex_stream(failed="tool exploded"))
+    with pytest.raises(PlanError, match="agy: empty reply; then codex: tool exploded"):
+        make_agy(home, run).complete("neon-seat", "s", "u")
+
+
+def test_agy_is_held_unless_the_caller_says_the_work_may_go_to_google(home):
+    run = FakeRun()
+    client = PlanClient(PlanConfig(routes=AGY_ROUTES), environ={"HOME": str(home)}, run=run,
+                        find=lambda name, environ: f"/opt/{name}")
+    assert client.answer("neon-seat", "s", "u")[1].tool == "codex"
+    assert not run.execs("agy") and client.moved == []
+    only = PlanClient(PlanConfig(routes=[{"match": "*", "tool": "agy", "model": "m"}]), environ={}, run=run)
+    with pytest.raises(PlanError, match="no tool may answer"):
+        only.complete("neon-seat", "s", "u")

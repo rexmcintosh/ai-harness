@@ -1,2 +1,2 @@
-"""council: a multi-model review council on the Claude and ChatGPT plans (engine + CLI)."""
-__version__ = "0.7.0"
+"""council: a multi-model review council on the ChatGPT, Claude and Google plans (engine + CLI)."""
+__version__ = "0.8.0"

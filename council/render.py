@@ -155,24 +155,26 @@ def render_combined(sections, *, rigor: str = "daily") -> str:
 
 def render_run_banner(report, fmt: str = "md") -> str:
     """The first thing in every report, whatever the format: which seat ran on what, how much model
-    spread it really had, and whether it is a usable result. A run in which one plan was out says so in
-    its first line. Printed above the council's own output, so everything that reads a saved review below it
+    spread it really had, and whether it is a usable result. A run in which a plan was out, or did not
+    answer one call, says so in its first line. Printed above the council's own output, so everything that reads a saved review below it
     still reads what it always read."""
     used = ", ".join(report.families) or "none"
     if report.incomplete:
         title = "COUNCIL RUN INCOMPLETE"
-    elif report.out:
+    elif report.out or report.moved:
         title = "COUNCIL RUN, REDUCED PANEL"
     else:
         title = "Council run"
-    lines = [f"Out: {why}. Its calls went to the other plan." for _tool, why in sorted(report.out.items())]
+    lines = [f"Out: {why}. Its calls went to another plan." for _tool, why in sorted(report.out.items())]
+    lines += [f"One call moved: {why}. It went to another plan." for why in report.moved]
+    lines += [f"Note: {why}." for why in report.held]
     lines += [f"Model families that answered: {len(report.families)} ({used}).",
               f"Result: INCOMPLETE: {report.incomplete}. This is not a passed review." if report.incomplete
               else "Result: complete. It counts as a council review.",
               "Seats:"]
     seats = [f"{row.label}: {row.where}{' (failed)' if row.failed else ''}" for row in report.rows]
     if fmt == "md":
-        mark = "⚠️ " if report.incomplete or report.out else ""
+        mark = "⚠️ " if report.incomplete or report.out or report.moved else ""
         return "\n".join([f"> **{mark}{title}**", ">"] + [f"> {line}  " for line in lines]
                          + [f"> - {seat}" for seat in seats])
     rule = "=" * 60
