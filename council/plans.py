@@ -170,19 +170,36 @@ def google_allowed_for(config: PlanConfig, cwd, paths=()) -> bool:
         return False
 
 
+_DIFF_LINE = re.compile(r"[ +\-\\]|@@ |diff --git |index |(old|new|new file|deleted file) mode |(dis)?similarity index "
+                        r"|(rename|copy) (from|to) |Binary files ")
+_EMPTY_FILES = ("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813")
+
+
 def diff_is_from(repo_dir, text: str) -> bool:
-    """Is this text a git diff of the repository at `repo_dir`? Every changed file in a git diff names its
-    old and new contents by hash, and git can say if it holds them. So a diff piped in from another
-    repository is recognized, whatever folder the command runs in."""
-    pairs = re.findall(r"^index ([0-9a-f]{7,64})\.\.([0-9a-f]{7,64})", text, re.M)
-    if not pairs or not text.lstrip().startswith("diff --git "):
+    """Is this text a git diff of the repository at `repo_dir`, and nothing else? A git diff names each
+    changed file's old and new contents by hash, and git can say if it holds them. So a diff piped in
+    from another repository is recognized, whatever folder the command runs in. This catches a
+    mistake; it is no proof against someone who builds a false diff on purpose."""
+    lines = text.rstrip("\n").split("\n")
+    if not lines[0].startswith("diff --git ") or not all(_DIFF_LINE.match(line) for line in lines):
+        return False
+    pairs = []
+    for section in re.split(r"^diff --git ", text, flags=re.M)[1:]:
+        if not re.search(r"^(@@ |Binary files )", section, re.M):
+            continue                       # a rename, a mode, an empty file: no contents to judge
+        found = re.search(r"^index ([0-9a-f]{7,64})\.\.([0-9a-f]{7,64})", section, re.M)
+        if not found:
+            return False
+        pairs.append(found.groups())
+    if not pairs:
         return False
     try:
         done = subprocess.run(["git", "-C", str(repo_dir), "cat-file", "--batch-check"], text=True, timeout=30,
                               input="".join(f"{h}\n" for pair in pairs for h in pair), capture_output=True)
     except (OSError, subprocess.SubprocessError):
         return False
-    held = [line.split()[1:2] == ["blob"] for line in done.stdout.splitlines()]
+    # Every repository holds the empty file, so that one says nothing.
+    held = [line.split()[1:2] == ["blob"] and line.split()[0] not in _EMPTY_FILES for line in done.stdout.splitlines()]
     return len(held) == 2 * len(pairs) and all(old or new for old, new in zip(held[::2], held[1::2]))
 
 
@@ -762,17 +779,19 @@ class PlanClient:
             try:
                 done = self._call("agy", route.timeout, argv, input=message, env=env, cwd=cwd)
             except PlanError as exc:
-                self._forget_agy(tool_path, list(_json_lines(getattr(exc, "output", None))), env, cwd)
+                events = list(_json_lines(getattr(exc, "output", None)))
+                self._forget_agy(tool_path, events, env, cwd, started=True)
+                self._check_agy(events, route)        # a tool that hangs must not pass for a slow reply
                 raise CallMoved(str(exc)) from None
             events = list(_json_lines(done.stdout))
             self._forget_agy(tool_path, events, env, cwd)
         return self._read_agy(done, events, route)
 
-    def _forget_agy(self, tool_path, events, env, cwd) -> None:
+    def _forget_agy(self, tool_path, events, env, cwd, *, started=False) -> None:
         """agy keeps every conversation on disk and has no switch for it. Delete this one: its own
         `clean` leaves the transcript in brain/, so that folder goes too. A copy that stays behind
         never changes the review, but it is said."""
-        if not any(e.get("event") == "init" or e.get("conversation_id") for e in events):    # no session (signed out, say)
+        if not started and not any(e.get("event") == "init" or e.get("conversation_id") for e in events):    # no session (signed out, say)
             return
         home = Path(env.get("HOME") or "~").expanduser() / _AGY_HOME
         try:
@@ -787,14 +806,11 @@ class PlanClient:
             pass
         print(f"council: agy may have kept a copy of this call under {home}; it could not be deleted.", file=sys.stderr)
 
-    def _read_agy(self, done, events, route) -> str:
-        def last(kind) -> dict:
-            found = [e.get(kind) for e in events if e.get("event") == kind]
-            return found[-1] if found and isinstance(found[-1], dict) else {}
-        init, result = last("init"), last("result")
+    def _check_agy(self, events, route) -> None:
+        """What the child did and who it was, whatever the reply says. A wrong answer here is a changed
+        tool, so no later seat is sent to it and the seat fails where a person sees it."""
+        init = _last_event(events, "init")
         steps = {str((e.get("step_update") or {}).get("step_type")) for e in events if e.get("event") == "step_update"}
-        # What the child did and who it was, whatever the reply says. A wrong answer here is a changed
-        # tool, so no later seat is sent to it and the seat fails where a person sees it.
         if steps - set(_AGY_PLAIN_STEPS):
             self._agy_stopped = f"agy: child used a tool ({', '.join(sorted(steps - set(_AGY_PLAIN_STEPS)))}); reply refused"
         elif init and (init.get("agent"), init.get("model")) != (_AGY_AGENT, route.model):
@@ -802,13 +818,17 @@ class PlanClient:
                                  "locked-down seat it was asked for; reply refused")
         if self._agy_stopped:
             raise PlanError(self._agy_stopped)
+
+    def _read_agy(self, done, events, route) -> str:
+        self._check_agy(events, route)
+        result = _last_event(events, "result")
         reason = result.get("finished_reason")
         if reason == "print_timeout":         # agy calls this a success, with half a reply or none
             raise CallMoved(f"agy: timed out after {max(1, route.timeout - _AGY_STOP_EARLY)}s")
         if done.returncode != 0 or result.get("status") != "SUCCESS" or reason:
             raise self._failure("agy", result.get("error") or done.stderr or reason or f"exit {done.returncode}",
                                 other=CallMoved)
-        if not init:
+        if not _last_event(events, "init"):
             raise PlanError("agy: no setup report in the reply, so its isolation cannot be proved; refused")
         text = str(result.get("response") or "")
         if not text.strip():
@@ -1048,6 +1068,12 @@ def _json_lines(stdout):
             event = json.loads(line)
             if isinstance(event, dict):
                 yield event
+
+
+def _last_event(events, kind) -> dict:
+    """The last agy event of this kind. Each one carries its content under its own name."""
+    found = [e.get(kind) for e in events if e.get("event") == kind]
+    return found[-1] if found and isinstance(found[-1], dict) else {}
 
 
 def _tool_names(tools) -> list[str]:

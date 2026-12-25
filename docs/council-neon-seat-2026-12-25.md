@@ -63,10 +63,11 @@ repositories only) or the owner's own `~/.config/council/google-repos.txt`, one 
 other work the seat runs on Codex, and the report says that Google was not used. That is not a reduced
 panel.
 
-Piped text gets one more check, because the folder says nothing about it. It must be a git diff whose
-file hashes this repository holds, so `git -C ../other diff | council review -` keeps the other
-repository's code away from Google. Two limits remain. A question typed on the command line is judged by the
-folder alone. A repository is known by the name of its main checkout folder, so do not give another
+Piped text gets one more check, because the folder says nothing about it. It must be a git diff and
+nothing else, and this repository must hold the file contents that the diff names by hash. So
+`git -C ../other diff | council review -` keeps the other repository's code away from Google. This guards
+against a mistake, not against a false diff made on purpose. Two limits remain. A typed question, and what is
+inside a file you name, are judged by the folder alone. A repository is known by the name of its main checkout folder, so do not give another
 checkout a listed name.
 
 The terms and the FAQ (<https://antigravity.google/docs/faq>) allow other tools to call `agy` as a tool

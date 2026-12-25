@@ -1250,6 +1250,20 @@ def test_the_agy_session_is_deleted_after_our_own_time_limit_too(home, capsys):
     assert capsys.readouterr().err == ""
 
 
+@pytest.mark.parametrize("said,error,word", [
+    (agy_stream(steps=["tool"]).rsplit("\n", 2)[0], PlanError, "used a tool"),     # hung in a tool: refused, not moved
+    ("", plans.CallMoved, "timed out"),
+])
+def test_a_time_limit_is_judged_by_what_agy_did_before_it(home, capsys, said, error, word):
+    def slow(call):
+        raise subprocess.TimeoutExpired(call.argv, call.timeout, output=said)
+    client = make_agy(home, FakeRun(on_exec=slow), routes=[{k: v for k, v in AGY_ROUTES[0].items() if k != "fallback"}])
+    with pytest.raises(PlanError, match=word) as caught:
+        client.complete("neon-seat", "s", "u")
+    assert type(caught.value) is error
+    assert ("may have kept a copy" in capsys.readouterr().err) is (said == "")      # no session name to delete
+
+
 def test_a_timeout_keeps_what_the_child_said_before_it(tmp_path):
     with pytest.raises(subprocess.TimeoutExpired) as caught:
         plans.run_child([sys.executable, "-uc", "import time; print('hello'); time.sleep(60)"], input="",

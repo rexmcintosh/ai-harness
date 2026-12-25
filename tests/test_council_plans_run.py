@@ -4,6 +4,7 @@ import functools
 import io
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -250,7 +251,7 @@ AT_LIMIT = {"rc": 1, "stdout": agy_stream("", status="ERROR", error="429 weekly 
 def test_a_google_seat_that_cannot_answer_is_replaced_and_marked(home, capsys, reply, why, out_tools):
     client, _ = neon_run(home, agy_answers(**reply))
     rc, out, err = run_cli(ask(), client, capsys, panel=NEON_PANEL)
-    assert (rc, err) == (0, "")
+    assert rc == 0 and (err == "" or reply.get("slow"))      # then no session name is known to delete
     banner = banner_of(out)
     assert "COUNCIL RUN, REDUCED PANEL" in out.splitlines()[0]
     assert why in banner and "It counts as a council review" in banner
@@ -336,8 +337,26 @@ def test_a_diff_is_known_by_the_repository_that_holds_its_files(repos, two_diffs
         assert not plans.diff_is_from(repos / "open", changed + foreign)     # one foreign file is enough
     assert not plans.diff_is_from(repos / "open", "just some notes")
     assert not plans.diff_is_from(repos / "open", "private notes first\n" + changed)
+    assert not plans.diff_is_from(repos / "open", changed + "private notes last\n")
+    assert not plans.diff_is_from(repos / "open", changed + re.sub(r"(?m)^index .*\n", "", two_diffs["private"][0]))
     assert not plans.diff_is_from(repos / "open", "")
     assert not plans.diff_is_from(repos, changed)                             # not a repository
+
+
+def test_the_empty_file_that_every_repository_holds_proves_nothing(repos, two_diffs):
+    for name in ("open", "private"):
+        (repos / name / "empty.py").write_text("")
+        _git(repos / name, "add", "."); _git(repos / name, "commit", "-qm", "empty")
+    (repos / "private" / "empty.py").write_text("private work\n")
+    assert not plans.diff_is_from(repos / "open", _git(repos / "private", "diff"))
+
+
+def test_a_rename_and_an_empty_file_beside_a_real_change_are_fine(repos, two_diffs):
+    _git(repos / "open", "checkout", "-q", "."); _git(repos / "open", "mv", "new.py", "renamed.py")
+    (repos / "open" / "f.py").write_text("again\n\nmore\n")
+    (repos / "open" / "empty.py").write_text("")
+    _git(repos / "open", "add", ".")
+    assert plans.diff_is_from(repos / "open", _git(repos / "open", "diff", "--cached", "-M"))
 
 
 @pytest.mark.parametrize("source,used", [("open", True), ("private", False)])
