@@ -110,8 +110,8 @@ call moves to the fallback too. The report is then marked `REDUCED PANEL` with t
 child that was not locked down is still a failed seat. Google gets work only from repositories on the
 list `google_repos` in `panels.toml`, or in `~/.config/council/google-repos.txt` (one name per line), and only
 when the working directory and every file on the command line are in one. Otherwise the seat runs on Codex and
-the report says so; that is not a reduced panel. Text on stdin must also be a git diff of the working
-directory's repository. Tests, terms and reasons: `docs/council-neon-seat-2026-12-25.md`.
+the report says so; that is not a reduced panel. Text on stdin must also be a git diff of commits
+in the working directory's repository (`git diff <base>...HEAD`). Tests, terms and reasons: `docs/council-neon-seat-2026-12-25.md`.
 
 **Codex and Claude are both out.** The chair cannot answer, and the run is incomplete.
 

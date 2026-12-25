@@ -172,35 +172,33 @@ def google_allowed_for(config: PlanConfig, cwd, paths=()) -> bool:
 
 _DIFF_LINE = re.compile(r"[ +\-\\]|@@ |diff --git |index |(old|new|new file|deleted file) mode |(dis)?similarity index "
                         r"|(rename|copy) (from|to) |Binary files ")
-_EMPTY_FILES = ("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813")
 
 
 def diff_is_from(repo_dir, text: str) -> bool:
     """Is this text a git diff of the repository at `repo_dir`, and nothing else? A git diff names each
-    changed file's old and new contents by hash, and git can say if it holds them. So a diff piped in
-    from another repository is recognized, whatever folder the command runs in. This catches a
-    mistake; it is no proof against someone who builds a false diff on purpose."""
+    changed file's old and new contents by hash, and git can say if it holds them. Both must be here, so
+    a private fork that shares only the old file is refused. The price: a piped diff of work that is not
+    committed is refused too; `council review --diff` is the way for that. This catches a mistake; it is
+    no proof against someone who builds a false diff on purpose."""
     lines = text.rstrip("\n").split("\n")
     if not lines[0].startswith("diff --git ") or not all(_DIFF_LINE.match(line) for line in lines):
         return False
-    pairs = []
+    hashes = []
     for section in re.split(r"^diff --git ", text, flags=re.M)[1:]:
         if not re.search(r"^(@@ |Binary files )", section, re.M):
             continue                       # a rename, a mode, an empty file: no contents to judge
         found = re.search(r"^index ([0-9a-f]{7,64})\.\.([0-9a-f]{7,64})", section, re.M)
         if not found:
             return False
-        pairs.append(found.groups())
-    if not pairs:
+        hashes += [h for h in found.groups() if h.strip("0")]      # zeros: the file is new or deleted
+    if not hashes:
         return False
     try:
         done = subprocess.run(["git", "-C", str(repo_dir), "cat-file", "--batch-check"], text=True, timeout=30,
-                              input="".join(f"{h}\n" for pair in pairs for h in pair), capture_output=True)
+                              input="".join(f"{h}\n" for h in hashes), capture_output=True)
     except (OSError, subprocess.SubprocessError):
         return False
-    # Every repository holds the empty file, so that one says nothing.
-    held = [line.split()[1:2] == ["blob"] and line.split()[0] not in _EMPTY_FILES for line in done.stdout.splitlines()]
-    return len(held) == 2 * len(pairs) and all(old or new for old, new in zip(held[::2], held[1::2]))
+    return [line.split()[1:2] for line in done.stdout.splitlines()] == [["blob"]] * len(hashes)
 
 
 # --- finding and running a child ----------------------------------------------------------
@@ -780,18 +778,18 @@ class PlanClient:
                 done = self._call("agy", route.timeout, argv, input=message, env=env, cwd=cwd)
             except PlanError as exc:
                 events = list(_json_lines(getattr(exc, "output", None)))
-                self._forget_agy(tool_path, events, env, cwd, started=True)
+                self._forget_agy(tool_path, events, env, cwd)
                 self._check_agy(events, route)        # a tool that hangs must not pass for a slow reply
                 raise CallMoved(str(exc)) from None
             events = list(_json_lines(done.stdout))
-            self._forget_agy(tool_path, events, env, cwd)
+            self._forget_agy(tool_path, events, env, cwd, started=not _LOGIN_WORDS.search(done.stderr or ""))
         return self._read_agy(done, events, route)
 
-    def _forget_agy(self, tool_path, events, env, cwd, *, started=False) -> None:
+    def _forget_agy(self, tool_path, events, env, cwd, *, started=True) -> None:
         """agy keeps every conversation on disk and has no switch for it. Delete this one: its own
         `clean` leaves the transcript in brain/, so that folder goes too. A copy that stays behind
         never changes the review, but it is said."""
-        if not started and not any(e.get("event") == "init" or e.get("conversation_id") for e in events):    # no session (signed out, say)
+        if not started and not any(e.get("conversation_id") for e in events):      # signed out: no session
             return
         home = Path(env.get("HOME") or "~").expanduser() / _AGY_HOME
         try:

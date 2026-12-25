@@ -64,7 +64,8 @@ other work the seat runs on Codex, and the report says that Google was not used.
 panel.
 
 Piped text gets one more check, because the folder says nothing about it. It must be a git diff and
-nothing else, and this repository must hold the file contents that the diff names by hash. So
+nothing else, and this repository must hold both versions of every changed file, which the diff names
+by hash. So a piped diff of uncommitted work is refused (use `council review --diff`), and
 `git -C ../other diff | council review -` keeps the other repository's code away from Google. This guards
 against a mistake, not against a false diff made on purpose. Two limits remain. A typed question, and what is
 inside a file you name, are judged by the folder alone. A repository is known by the name of its main checkout folder, so do not give another

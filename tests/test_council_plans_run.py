@@ -316,7 +316,7 @@ def _git(cwd, *args):
 
 @pytest.fixture
 def two_diffs(repos):
-    """For each repository a diff of a changed file, and one of a committed new file."""
+    """For each repository a diff of a changed file, and one of a new file. All committed."""
     diffs = {}
     for name in ("open", "private"):
         repo = repos / name
@@ -325,7 +325,8 @@ def two_diffs(repos):
         (repo / "new.py").write_text(f"new {name}\n")
         _git(repo, "add", "."); _git(repo, "commit", "-qm", "two")
         (repo / "f.py").write_text(f"second {name}\n")
-        diffs[name] = (_git(repo, "diff"), _git(repo, "diff", "HEAD~1..HEAD"))
+        _git(repo, "add", "."); _git(repo, "commit", "-qm", "three")
+        diffs[name] = (_git(repo, "diff", "HEAD~1..HEAD"), _git(repo, "diff", "HEAD~2..HEAD~1"))
     return diffs
 
 
@@ -343,16 +344,19 @@ def test_a_diff_is_known_by_the_repository_that_holds_its_files(repos, two_diffs
     assert not plans.diff_is_from(repos, changed)                             # not a repository
 
 
-def test_the_empty_file_that_every_repository_holds_proves_nothing(repos, two_diffs):
+def test_a_private_fork_that_shares_the_old_file_is_refused(repos, two_diffs):
+    _git(repos, "clone", "-q", str(repos / "open"), str(repos / "fork"))
+    (repos / "fork" / "f.py").write_text("private work\n")
+    assert not plans.diff_is_from(repos / "open", _git(repos / "fork", "diff"))
+    (repos / "private" / "empty.py").write_text(""); (repos / "open" / "empty.py").write_text("")
     for name in ("open", "private"):
-        (repos / name / "empty.py").write_text("")
         _git(repos / name, "add", "."); _git(repos / name, "commit", "-qm", "empty")
     (repos / "private" / "empty.py").write_text("private work\n")
     assert not plans.diff_is_from(repos / "open", _git(repos / "private", "diff"))
 
 
 def test_a_rename_and_an_empty_file_beside_a_real_change_are_fine(repos, two_diffs):
-    _git(repos / "open", "checkout", "-q", "."); _git(repos / "open", "mv", "new.py", "renamed.py")
+    _git(repos / "open", "mv", "new.py", "renamed.py")
     (repos / "open" / "f.py").write_text("again\n\nmore\n")
     (repos / "open" / "empty.py").write_text("")
     _git(repos / "open", "add", ".")
