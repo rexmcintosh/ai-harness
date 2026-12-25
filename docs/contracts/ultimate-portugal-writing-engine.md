@@ -1,5 +1,7 @@
 # Ultimate Portugal writing engine
 
+> **Status 2026-12-25:** **Active.** Copy goes to Gemini through `neon-write`, then to Codex when that fails. No model API key is used.
+>
 > **Status 2026-12-02:** **Active.** Times are Lisbon local time: the VM's clock is `Europe/Lisbon` and Debian cron ignores `CRON_TZ`. Where the text below says UTC, read Lisbon time (the same in winter, one hour off from 2027-03-28 to 2027-10-31).
 
 **Contract:** v1.1 · **Date:** 2026-09-09 · **Observed entrypoints:** `ultimate-portugal/engine/morning-run.sh`, `engine/poller-cron.sh`, `engine/seo-run.sh`, `engine/refresh-run.sh next`
@@ -14,7 +16,7 @@ The weekday 10:00 UTC refresh slot asks `scripts/refresh-queue.mjs` which one ar
 
 The jobs may mutate and publish only work authorized by their engine prompts, decision data, and SEO transaction. Shared writer locking prevents conflicting edits. They must not act on unrelated repositories or continue past a failed SEO transaction stage. The refresh slot must not start while a flag fix holds that page's lock, while the Monday SEO run holds its lock, or while another refresh session holds the engine refresh lock; in each case it records a skip in the ledger and emails the owner instead.
 
-**Secrets, names only:** `VENICE_API_KEY`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `BENTO_SHARED_PUBLISHABLE_KEY`, `BENTO_SHARED_SECRET_KEY`, `BENTO_ULTIMATEPORTUGAL_SITE_UUID`, `DRAFT_APPROVAL_SECRET`, `DATAFORSEO_USERNAME`, `DATAFORSEO_PASSWORD`, `APIFY_TOKEN`, plus additional keys loaded by the poller from `~/.env`. The refresh wrapper exports its keys by name from `~/.env`, which is the narrow custody the other entrypoints lack.
+**Secrets, names only:** `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `BENTO_SHARED_PUBLISHABLE_KEY`, `BENTO_SHARED_SECRET_KEY`, `BENTO_ULTIMATEPORTUGAL_SITE_UUID`, `DRAFT_APPROVAL_SECRET`, `DATAFORSEO_USERNAME`, `DATAFORSEO_PASSWORD`, `APIFY_TOKEN`, plus additional keys loaded by the poller from `~/.env`. The refresh wrapper exports its keys by name from `~/.env`, which is the narrow custody the other entrypoints lack.
 
 ## Success and evidence
 

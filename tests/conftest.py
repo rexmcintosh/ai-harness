@@ -3,14 +3,6 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def _isolate_venice_usage_ledger(tmp_path, monkeypatch):
-    """Belt-and-braces: no test may ever write to the real usage ledger at
-    ~/.local/state/venice-usage/. Any test that needs its own ledger path can
-    still monkeypatch VENICE_USAGE_DB itself — that simply overrides this."""
-    monkeypatch.setenv("VENICE_USAGE_DB", str(tmp_path / "venice-usage-test.db"))
-
-
-@pytest.fixture(autouse=True)
 def _isolate_alert_watch(tmp_path, monkeypatch):
     """No test may write to the live alert-watch inbox or state. bin/tg-send copies
     every message into the inbox, and the dispatcher and the watchdog check read the

@@ -1,5 +1,8 @@
 # Making the CI merge gate's Venice spend durable — 2026-09-11
 
+> **Retired 2026-12-25.** The `venice_usage` package and the `venice-usage` command are removed:
+> nothing in this setup calls the paid API whose use they recorded. This page is history.
+
 > **Superseded in part, 2026-09-12.** Two corrections and a verified runbook are
 > in [`ci-usage-rollout-2026-09-12.md`](ci-usage-rollout-2026-09-12.md):
 >
