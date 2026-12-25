@@ -70,10 +70,9 @@ def test_ask_unknown_panel_errors_friendly(capsys, member_json):
     assert "unknown panel" in capsys.readouterr().err
 
 
-def test_panels_does_not_require_api_key(capsys, monkeypatch, tmp_path):
-    # Listing panels is a local-only operation: it must work with no key set,
+def test_panels_needs_no_tool(capsys, monkeypatch, tmp_path):
+    # Listing panels is a local-only operation: it must work with neither tool installed,
     # via the production path (no injected client) — the client is built lazily.
-    monkeypatch.delenv("VENICE_API_KEY", raising=False)
     f = tmp_path / "panels.toml"
     f.write_text('[settings]\ndefault_panel = "decision"\n\n'
                  '[panels.decision]\ndescription = "weigh"\n'
@@ -85,7 +84,7 @@ def test_panels_does_not_require_api_key(capsys, monkeypatch, tmp_path):
 
 def test_read_for_review_skips_dotfiles_and_binary(tmp_path):
     (tmp_path / "keep.py").write_text("print('hi')\n")
-    (tmp_path / ".env").write_text("VENICE_API_KEY=secret-should-never-be-sent\n")
+    (tmp_path / ".env").write_text("SOME_API_KEY=secret-should-never-be-sent\n")
     (tmp_path / "logo.png").write_bytes(b"\x89PNG\x00\x00binary\x00data")
     text = cli._read_for_review(str(tmp_path), cap=200_000)
     assert "keep.py" in text and "print('hi')" in text
@@ -275,7 +274,6 @@ def test_version_flag_prints_installed_version(capsys, monkeypatch):
     import pytest
 
     monkeypatch.setattr(cli, "_pkg_version", lambda name: "9.8.7")
-    monkeypatch.delenv("VENICE_API_KEY", raising=False)
     with pytest.raises(SystemExit) as exc:
         cli.main(["--version"])
     assert exc.value.code == 0

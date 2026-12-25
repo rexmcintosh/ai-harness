@@ -9,7 +9,7 @@
 
 
 > **Status:** This is the design of record for **Phase 2** of the build.
-> Phase 1 (Claude Code on a VPS + the Venice review council) is documented in
+> Phase 1 (Claude Code on a VPS + the review council) is documented in
 > [`../setup/PLAYBOOK.md`](../setup/PLAYBOOK.md). Phase 2 wraps that single VPS
 > in a four-node mesh so your work is reachable from anywhere, on any device,
 > even with your home machine powered off.
@@ -83,7 +83,7 @@ later, same session, exactly where you left it.
    ║   │  tmux: one session/repo  │         │  Workstation when home   │           ║
    ║   │   └ Claude Code (writer) │         │  Backup target:          │           ║
    ║   │  ~/projects/<repo>       │         │   · Time Machine (local) │           ║
-   ║   │  Opens PRs → Venice      │         │   · Backblaze (offsite)  │           ║
+   ║   │  Opens PRs → the         │         │   · Backblaze (offsite)  │           ║
    ║   │  council reviews (Ph.1)  │         │  Home for macOS-only work│           ║
    ║   │                          │         │  (Xcode, native apps)    │           ║
    ║   └────────────┬─────────────┘         └────────────┬─────────────┘           ║
@@ -107,7 +107,7 @@ later, same session, exactly where you left it.
   servers, anything in progress.
 - Reachable from any device, even when the Mac Mini is off. This is the whole
   point — your sessions don't depend on your house.
-- Runs the Phase 1 loop: Claude writes on a feature branch → pushes → the Venice
+- Runs the Phase 1 loop: Claude writes on a feature branch → pushes → the
   review council critiques the PR → you merge → CI deploys back to the VPS.
 - One named `tmux` session per project. Disconnecting your laptop or phone does
   **not** stop the session; it keeps running and you reattach later.

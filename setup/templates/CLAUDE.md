@@ -8,8 +8,7 @@
 
 ## Pull requests
 - When the feature/fix is complete, open a **draft** PR with `gh pr create --draft --fill`.
-- A GitHub Action will run the Venice review council. The check is named `venice/review`.
-- Read the consolidated review comment. Address blocking items in fixup commits on the same branch.
+- Run `council review --diff` on the machine that holds the branch. Address blocking items in fixup commits on the same branch.
 
 ## Merging to `main`
 You may merge, but only on an explicit go-ahead:

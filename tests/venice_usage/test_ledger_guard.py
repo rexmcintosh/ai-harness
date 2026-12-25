@@ -58,49 +58,6 @@ BODY = {"choices": [{"message": {"content": "hi"}}],
         "usage": {"prompt_tokens": 11, "completion_tokens": 22}}
 
 
-@pytest.mark.parametrize("module,project", [("council.venice", "council")])
-def test_a_client_with_a_fake_transport_cannot_write_the_production_ledger(
-        module, project, fake_production, capsys):
-    mod = __import__(module, fromlist=["VeniceClient"])
-    client = mod.VeniceClient(api_key="k", post=lambda *a, **k: _reply(BODY))
-    client.complete("m", "s", "u")
-    assert _count(fake_production) == 0
-    assert "production ledger" in capsys.readouterr().err
-
-
-@pytest.mark.parametrize("module", ["council.venice"])
-def test_the_real_transport_still_logs_normally(module, fake_production, monkeypatch):
-    mod = __import__(module, fromlist=["VeniceClient"])
-    monkeypatch.setattr(mod.requests, "post", lambda *a, **k: _reply(BODY))
-    mod.VeniceClient(api_key="k").complete("m", "s", "u")
-    assert _count(fake_production) == 1
-
-
-@pytest.mark.parametrize("module", ["council.venice"])
-def test_a_wrapped_live_transport_can_say_so_and_is_logged(module, fake_production):
-    """The budget-capped wrapper injects `post` and really does call Venice.
-    It opts in explicitly — one visible, auditable word at the call site."""
-    mod = __import__(module, fromlist=["VeniceClient"])
-    mod.VeniceClient(api_key="k", post=lambda *a, **k: _reply(BODY),
-                     transport_is_real=True).complete("m", "s", "u")
-    assert _count(fake_production) == 1
-
-
-@pytest.mark.parametrize("module", ["council.venice"])
-def test_a_fake_transport_still_logs_to_a_throwaway_ledger(module, tmp_path,
-                                                           monkeypatch):
-    """Only the production path is refused. A test or demo that has already
-    pointed VENICE_USAGE_DB somewhere disposable keeps its usage rows."""
-    mod = __import__(module, fromlist=["VeniceClient"])
-    monkeypatch.setattr(ledger, "production_db", lambda: tmp_path / "prod.db")
-    scratch = tmp_path / "scratch.db"
-    monkeypatch.setenv("VENICE_USAGE_DB", str(scratch))
-    mod.VeniceClient(api_key="k",
-                     post=lambda *a, **k: _reply(BODY)).complete("m", "s", "u")
-    assert _count(scratch) == 1
-    assert _count(tmp_path / "prod.db") == 0
-
-
 def test_the_shared_door_will_not_let_a_caller_dodge_the_question():
     """`transport_is_real` has no default: a new client cannot forget it,
     because the call does not compile without an answer."""

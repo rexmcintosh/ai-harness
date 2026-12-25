@@ -7,11 +7,11 @@
 
 
 A concrete, executable plan for the @levelsio × Naval hybrid:
-**Claude Code lives on a VPS → opens PRs → a Venice-powered council of AI reviewers critiques every PR → you merge → CI deploys to the same VPS.**
+**Claude Code lives on a VPS → opens PRs → a council of AI reviewers critiques every change → you merge → CI deploys to the same VPS.**
 
 You stay solo. The agents argue. You ship from your phone.
 
-> **📍 This playbook is Phase 1 of a larger plan.** It stands up the VPS + Venice
+> **📍 This playbook is Phase 1 of a larger plan.** It stands up the VPS + council
 > review pipeline — where Claude Code writes and the council reviews. **Phase 2**
 > wraps it in a four-node *personal compute mesh* (VPS + Mac Mini + MacBook +
 > iPhone) so your work is reachable from any device, even with the Mini off.
@@ -38,9 +38,9 @@ You stay solo. The agents argue. You ship from your phone.
                                   ▼
                        ┌──────────────────────────┐
                        │       GitHub             │
-                       │   PR opened → Action:    │
-                       │   .github/workflows/     │
-                       │     venice-review.yml    │
+                       │   PR opened              │
+                       │   `council review`       │
+                       │   runs on the VPS        │
                        └──────────┬───────────────┘
                                   │ fan-out
                 ┌─────────────────┼─────────────────┐
@@ -72,7 +72,7 @@ You stay solo. The agents argue. You ship from your phone.
 |---|---|
 | Where does compute live? | One Hetzner VPS, always-on. Dev + staging + prod. |
 | Who writes? | Claude Code (on the VPS) |
-| Who reviews? | Venice AI council (3–4 models, different lenses) |
+| Who reviews? | The council (3 seats and a chair, different lenses) |
 | Who merges? | You |
 | Mobile? | Termius on iPhone, Mosh-backed |
 | Deploy style | Naval-style PR gate → CI deploys on merge |
@@ -157,7 +157,7 @@ Copy `setup/templates/CLAUDE.md` into the project root. Key rules it sets:
 - Never commit to `main` directly; always work on `feat/<short-slug>` branches
 - After each logical chunk: stage, commit with a conventional-commit message, push
 - When the feature is done, open a PR with `gh pr create --draft`
-- Wait for the Venice review check; address comments; mark ready when satisfied
+- Run `council review --diff`; address blocking findings; mark ready when satisfied
 - Never merge — that's the human's job
 
 ---
@@ -167,42 +167,27 @@ Copy `setup/templates/CLAUDE.md` into the project root. Key rules it sets:
 For each project repo:
 
 1. Create the repo (private), push initial commit.
-2. **Branch protection on `main`:** require status check `venice/review` to pass, require linear history, no force pushes.
+2. **Branch protection on `main`:** require linear history, no force pushes.
 3. Drop these into the repo:
    - `CLAUDE.md` (Phase 4)
-   - `.github/workflows/venice-review.yml` (from `setup/templates/`)
    - `.github/workflows/deploy.yml` (Phase 7)
-   - `scripts/venice_review.py` (from `setup/templates/`)
 4. **Repo secrets** (Settings → Secrets and variables → Actions):
-   - `VENICE_API_KEY` — from venice.ai dashboard
    - `DEPLOY_SSH_KEY` — a *deploy-only* SSH private key (different from your personal key) authorized on the VPS for the `dev` user
    - `DEPLOY_HOST` — your VPS IP or hostname
    - `DEPLOY_PATH` — e.g. `/home/dev/projects/<repo>`
 
 ---
 
-## Phase 6 — The Venice review council
+## Phase 6 — The review council
 
-`setup/templates/venice-review.yml` triggers on every PR. It fans out to a panel of specialists, each with a different lens:
+`council` (this repo, `pipx install .`) reviews a change with three roles and a chair: Eng Manager,
+Security Officer and Adversary. It runs on the machine that holds the branch, through the `claude` and
+`codex` command-line tools on your own plans, so there is no API key and no GitHub Action.
 
-| Persona | Model | Looks for |
-|---|---|---|
-| **Architect** | `claude-opus-4-7` | Design coherence, abstractions, did the change belong here at all |
-| **Bug hunter** | `gpt-5.2-codex` | Off-by-ones, null paths, race conditions, edge cases |
-| **Security** | `deepseek-3.2` | Injection, secrets, auth bypass, unsafe deserialization |
-| **Simplifier** | `qwen-3.6-27b` | Over-engineering, dead code, premature abstraction |
+    council review --diff
 
-Each reviewer returns JSON: `{verdict: approve|comment|request_changes, blocking: [...], suggestions: [...]}`. The aggregator merges them into a single PR comment with collapsed sections per reviewer + a top-line summary, and sets the `venice/review` check status:
-
-- All four `approve` → check passes green
-- Any reviewer flags `blocking` items → check fails (you can still override and merge — it's a gate, not a wall)
-
-**Why this design beats one big reviewer:** different models hallucinate differently. Disagreement is signal. If three approve and one screams about a SQL injection, that's the one to read carefully.
-
-Tunable knobs (in `venice_review.py`):
-- `MODELS_AND_PERSONAS` list — add/remove reviewers
-- `MAX_DIFF_BYTES` — cap on diff size sent to each model (default 200 KB; large PRs get summarized)
-- `BLOCKING_THRESHOLD` — how many reviewers must flag something for the check to fail (default: 1 security/architect, 2 others)
+Exit 0 is a usable review, 3 is an incomplete one. Roles, models and what happens at a plan limit:
+[`council/README.md`](../council/README.md).
 
 ---
 
@@ -276,8 +261,8 @@ You're editing real infrastructure from a phone. Belt and suspenders:
 2. You land inside the tmux session, Claude Code prompt waiting.
 3. Type the bug or feature in English.
 4. Claude works → commits to `feat/<slug>` → opens draft PR.
-5. GitHub Action fires → Venice council reviews → posts a single PR comment within ~60s.
-6. Read the comment. If the council flagged something real, tell Claude in the same session: "the security reviewer is right about X, fix it." Claude pushes a fixup commit; the action re-runs.
+5. Claude runs `council review --diff` before the merge (Phase 6).
+6. Read the report. If the council flagged something real, tell Claude in the same session: "the security reviewer is right about X, fix it." Claude pushes a fixup commit and reviews again.
 7. When green, mark PR ready, merge.
 8. Deploy workflow ships it to the VPS. UptimeRobot confirms it's still up.
 
@@ -294,8 +279,6 @@ setup/
   templates/
     CLAUDE.md                            ← drop into each project repo (Phase 4)
     settings.json                        ← Claude Code permission allowlist
-    venice-review.yml                    ← .github/workflows/ (Phase 6)
-    venice_review.py                     ← scripts/ (Phase 6)
     deploy.yml                           ← .github/workflows/ (Phase 7)
     upload-shortcut.md                   ← screenshot-paste sketch (Phase 8)
 ```
@@ -311,8 +294,8 @@ Files are starters — read them, tweak the constants at the top, copy into your
 3. ☐ Install Claude Code on the VPS, log in
 4. ☐ Set up Termius hosts on Mac + iPhone with Mosh
 5. ☐ Pick one real project; create its GitHub repo
-6. ☐ Drop the four template files in; add repo secrets (`VENICE_API_KEY` etc.)
-7. ☐ Push a trivial PR end-to-end as a smoke test — confirm Venice review fires, deploy works
+6. ☐ Drop the template files in; add repo secrets (`DEPLOY_SSH_KEY` etc.)
+7. ☐ Push a trivial PR end-to-end as a smoke test — confirm `council review --diff` runs, deploy works
 8. ☐ Tune the reviewer personas to your taste
 
 Ballpark: a focused afternoon.

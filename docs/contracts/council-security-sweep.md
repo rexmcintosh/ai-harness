@@ -1,6 +1,6 @@
 # Council security sweep
 
-> **Status 2026-12-02:** **Paused 2026-10-10.** The cron line is commented out (`# AUDIT-OFF`).
+> **Status 2026-12-25:** **Retired.** The cron line was off since 2026-10-10, and the script `council/scripts/security-sweep.sh` is removed. `council sweep` still works by hand, on the Claude and ChatGPT plans. The rest of this page is history.
 
 **Contract:** v1.0 · **Date:** 2026-09-05 · **Observed entrypoint:** `council/scripts/security-sweep.sh`
 

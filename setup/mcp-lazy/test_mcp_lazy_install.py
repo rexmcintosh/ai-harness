@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-# Load by path under a unique name: setup/delegate-venice also has an install.py.
+# Load by path under a unique name: another test may load its own install.py.
 _spec = importlib.util.spec_from_file_location(
     "mcp_lazy_install", Path(__file__).resolve().parent / "install.py")
 install = importlib.util.module_from_spec(_spec)

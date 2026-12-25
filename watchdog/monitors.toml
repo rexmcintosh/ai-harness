@@ -154,10 +154,6 @@ name = "watchdog-cron"
 log  = "/home/dev/projects/ai-harness/watchdog/logs/cron.log"
 
 [[jev_shadow.logs]]
-name = "diem-drain"
-log  = "/home/dev/.local/state/diem/drain.log"
-
-[[jev_shadow.logs]]
 name = "writing-engine-morning"
 log  = "/home/dev/projects/.session-gc/writing-engine-morning.log"
 

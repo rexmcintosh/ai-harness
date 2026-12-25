@@ -145,10 +145,10 @@ the ones doing the new work.
 - **Claude Code** — the agent that does the building. *Why:* it doesn't just
   autocomplete — it plans, edits files, runs commands, and drives the repo end to
   end. It can operate as a teammate, not a typing aid.
-- **Venice AI** — the inference platform behind the reviewer council. *Why:* one
-  API gives access to many *different* models, and it's privacy-first. For a review
-  panel, the **diversity of models is the whole point** — so a provider that
-  offers a spread of them is more valuable than any single "best" model.
+- **Two subscriptions, Claude and ChatGPT** — what the reviewer council runs on since
+  2026-12-25. *Why:* Claude writes most changes, so the review seats run on the other
+  family's models. Until then the council used a paid API with more model families; its
+  daily credit ran out on most days, so its checks failed.
 - **The council** (custom-built) — a small tool that fans a change out to a panel
   of model "personas" (design, bugs, security, over-complication) and synthesizes
   their verdicts into one. *Why:* nothing off-the-shelf did multi-model,

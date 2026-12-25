@@ -1,2 +1,2 @@
-"""council — a multi-model Venice AI council (engine + CLI)."""
-__version__ = "0.6.0"
+"""council: a multi-model review council on the Claude and ChatGPT plans (engine + CLI)."""
+__version__ = "0.7.0"

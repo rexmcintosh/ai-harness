@@ -1,5 +1,10 @@
 # Council backup mode: decisions, flags and measurements
 
+> **2026-12-25:** the backup is now the only route. The paid API, the balance checks and the variable
+> `COUNCIL_BACKUP` are gone, `council/backup.py` is `council/plans.py`, and a plan that is out falls back
+> to the other plan. Current behavior: [`council/README.md`](../council/README.md). The isolation work,
+> the flags and the measurements below still hold.
+
 Date: 2026-11-04. How to use it: `council/README.md`, section "Backup mode". This record holds
 what was decided, what was checked live and why the flags look the way they do.
 

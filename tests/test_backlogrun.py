@@ -15,7 +15,6 @@ import pytest
 import yaml
 
 from backlogrun import cli as br
-from backlogrun.venice_keys import VeniceKeyError, load_key as load_venice_key
 
 REAL_COUNCIL_REVIEW = br.council_review
 
@@ -78,7 +77,7 @@ def _git_identity(monkeypatch):
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "parent")
     monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_live_x")
 
-    # No test may reach Venice: the real council is replaced by a tripwire. Tests that
+    # No test may reach a model: the real council is replaced by a tripwire. Tests that
     # want a verdict inject `stub_reviewer`; --no-council paths must never get here.
     def tripwire(cfg, diff, *, item_id):
         raise AssertionError("council_review called from a test (network!)")
@@ -127,9 +126,8 @@ def item(iid, repo="alpha", status="open", created="2026-01-01", **kw):
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     """A projects dir with repo `alpha` (+ bare origin), a backlog repo, a fake claude.
-    The budget loop sees a full DIEM balance and no stop time, so a test's outcome never
-    depends on Venice or on the hour it runs; tests of the loop set both themselves."""
-    monkeypatch.setattr(br, "read_diem_balance", lambda cfg, **k: 31.0)
+    The loop has no stop time, so a test's outcome never depends on the hour it runs; tests of
+    the loop set it themselves."""
     fake_dir = tmp_path / "fake"
     fake_dir.mkdir()
     fake = fake_dir / "claude"
@@ -283,26 +281,10 @@ def test_bounded_worker_defaults_and_explicit_cli_route():
     assert args.model == "opus" and args.effort == "high"
 
 
-def test_runner_venice_key_loader_has_no_old_key_fallback(tmp_path):
-    env_file = tmp_path / ".env"
-    env_file.write_text("VENICE_COUNCIL_KEY=old-council\nVENICE_API_KEY=generic\n")
-    with pytest.raises(VeniceKeyError, match="VENICE_SECOND_OPINION_KEY"):
-        load_venice_key("review", {}, env_file)
-    env_file.write_text("VENICE_SECOND_OPINION_KEY=review-only\nVENICE_CODE_HELPER_KEY=code-only\n")
-    assert load_venice_key("review", {}, env_file) == "review-only"
-    assert load_venice_key("code", {}, env_file) == "code-only"
-
-
-def test_runner_council_requests_exact_review_role_key(world, monkeypatch):
-    cfg = world.build([])
-    calls = []
-    def missing(role, *, env_path):
-        calls.append((role, env_path))
-        raise VeniceKeyError("VENICE_SECOND_OPINION_KEY is missing")
-    monkeypatch.setattr(br, "load_venice_key", missing)
-    result = REAL_COUNCIL_REVIEW(cfg, "diff", item_id="x")
-    assert calls == [("review", cfg.env_file)]
-    assert result["ok"] is False and "VENICE_SECOND_OPINION_KEY" in result["summary"]
+def test_a_review_without_either_tool_is_a_failed_review(world):
+    result = REAL_COUNCIL_REVIEW(world.build([]), "diff", item_id="x")      # conftest hides both tools
+    assert result["ok"] is False
+    assert "REVIEW FAILED" in result["summary"] and "neither the claude nor the codex" in result["summary"]
 
 
 def test_run_session_passes_model_and_effort_without_secrets(world, monkeypatch):
@@ -1066,9 +1048,8 @@ def test_real_council_adapter_uses_structured_evidence_only(world, monkeypatch, 
     from types import SimpleNamespace
     import council.config as config
     import council.engine as engine
-    import council.venice as venice
     from council.models import Member, MemberResult, Panel
-    from tests.conftest import FakeClient
+    from tests.conftest import FakeClient, fake_council_client
     cfg = world.build([])
     condition = "Context. " * 70 + "Required fix at the end."
     payload = {"recommendation": condition, "confidence": 9, "review_status": "clean", "required_changes": [], "blocking_findings": []}
@@ -1095,9 +1076,8 @@ def test_real_council_adapter_uses_structured_evidence_only(world, monkeypatch, 
     if variant == "duplicate_member":
         results[1] = results[0]
     monkeypatch.setattr(config, "load_panels", lambda _: (SimpleNamespace(timeout=1, byte_cap=5 if variant == "truncated" else 100000, chair_model="chair"), {"code-review": panel}))
-    monkeypatch.setattr(config, "get_api_key", lambda: "fake")
     monkeypatch.setattr(engine, "run_panel", lambda *args, **kw: results)
-    monkeypatch.setattr(venice, "VeniceClient", lambda *args, **kw: fake)
+    fake_council_client(monkeypatch, fake)
     rev = REAL_COUNCIL_REVIEW(cfg, "diff with enough content to truncate", item_id="x")
     assert rev["review_status"] == expected
     assert rev["ok"] == (expected != "failed")
@@ -1117,17 +1097,15 @@ def test_real_council_adapter_asks_the_code_review_panels_own_chair(world, monke
     from types import SimpleNamespace
     import council.config as config
     import council.engine as engine
-    import council.venice as venice
     from council.models import Member, MemberResult, Panel
-    from tests.conftest import FakeClient
+    from tests.conftest import FakeClient, fake_council_client
     cfg = world.build([])
     fake = FakeClient(default={"recommendation": "ok", "confidence": 9, "review_status": "clean",
                                "required_changes": [], "blocking_findings": []})
     panel = Panel("code-review", "fixture", [Member("a", "m1", "x")], chair_model=panel_chair)
     monkeypatch.setattr(config, "load_panels", lambda _: (SimpleNamespace(timeout=1, byte_cap=100000, chair_model="chair"), {"code-review": panel}))
     monkeypatch.setattr(engine, "run_panel", lambda *args, **kw: [MemberResult("a", "m1", "approve", "ok")])
-    monkeypatch.setattr(venice, "VeniceClient", lambda *args, **kw: fake)
-    monkeypatch.setattr(br, "load_venice_key", lambda role, env_path=None: "venice-test")
+    fake_council_client(monkeypatch, fake)
     rev = REAL_COUNCIL_REVIEW(cfg, "diff", item_id="x")
     assert rev["review_status"] == "clean"
     assert [c["model"] for c in fake.calls] == [asked]          # the seats are scripted: one chair call
@@ -1316,11 +1294,10 @@ def _fake_council(monkeypatch, *, findings=True):
     from types import SimpleNamespace
     import council.config as config
     import council.engine as engine
-    import council.venice as venice
     import jev.client as shared_client
     from council.jev import MODEL
     from council.models import Finding, Member, MemberResult, Panel
-    from tests.conftest import FakeClient
+    from tests.conftest import FakeClient, fake_council_client
     payload = {"recommendation": "Approve with follow-up fixes. Two gaps should be closed before merge.",
                "confidence": 8, "blocking_findings": [], "required_changes": []}           # no review_status: unknown
     panel = Panel("code-review", "fixture", [Member("a", "m1", "x"), Member("b", "m2", "x")])
@@ -1328,8 +1305,7 @@ def _fake_council(monkeypatch, *, findings=True):
                MemberResult("b", "m2", "concerns", "ok", findings=[Finding("parser splits notes", "med", 8)] if findings else [])]
     monkeypatch.setattr(config, "load_panels", lambda _: (SimpleNamespace(timeout=1, byte_cap=100000, chair_model="chair"), {"code-review": panel}))
     monkeypatch.setattr(engine, "run_panel", lambda *args, **kw: results)
-    monkeypatch.setattr(venice, "VeniceClient", lambda *args, **kw: FakeClient(default=payload))
-    monkeypatch.setattr(br, "load_venice_key", lambda role, env_path=None: "venice-test")
+    fake_council_client(monkeypatch, FakeClient(default=payload))
     sent = []
 
     def transport(req, key, timeout):

@@ -98,24 +98,6 @@ def test_pick_reviewer_maps_to_the_three_review_functions(monkeypatch):
     assert br.pick_reviewer(["a.md"], utc(12))[0] is marks["council_docs_review"]
 
 
-def test_cheapest_seat_uses_prices_and_puts_unpriced_last():
-    seats = [SimpleNamespace(model="dear"), SimpleNamespace(model="unknown"), SimpleNamespace(model="cheap")]
-    prices = {"dear": {"input": 2.0, "output": 15.0}, "cheap": {"input": 1.4, "output": 2.8}}
-    assert rp.cheapest_seat(seats, prices.get).model == "cheap"
-    assert rp.cheapest_seat(seats[1:2], prices.get).model == "unknown"
-
-
-def test_cheapest_real_spec_review_seat_is_a_priced_panel_member():
-    from council.config import load_panels
-    from venice_usage.pricing import price_row
-    _settings, panels = load_panels(None)
-    members = panels["spec-review"].members
-    seat = rp.cheapest_seat(members)
-    assert seat in members and price_row(seat.model) is not None
-    total = lambda m: price_row(m.model)["input"] + price_row(m.model)["output"]  # noqa: E731
-    assert all(total(seat) <= total(m) for m in members if price_row(m.model))
-
-
 # ----------------------------------------------------------------------------- severity gate
 
 
@@ -184,9 +166,8 @@ def test_round_three_that_comes_back_clean_is_ready(evidence):
 def _council(monkeypatch, payload, *, panels=None):
     import council.config as config
     import council.engine as engine
-    import council.venice as venice
     from council.models import Member, MemberResult, Panel
-    from tests.conftest import FakeClient
+    from tests.conftest import FakeClient, fake_council_client
     fake = FakeClient(default=payload)
     panels = panels or {"code-review": Panel("code-review", "fixture", [Member("a", "m1", "x")])}
     monkeypatch.setattr(config, "load_panels", lambda _: (SimpleNamespace(timeout=1, byte_cap=100000, chair_model="chair"), panels))
@@ -196,9 +177,7 @@ def _council(monkeypatch, payload, *, panels=None):
         ran.append(panel)
         return [MemberResult(m.name, m.model, "approve", "ok") for m in panel.members]
     monkeypatch.setattr(engine, "run_panel", run_panel)
-    monkeypatch.setattr(venice, "VeniceClient", lambda *a, **kw: fake)
-    monkeypatch.setattr(br, "load_venice_key", lambda role, env_path=None: "venice-test")
-    monkeypatch.setattr(br.review_budget, "enabled", lambda: False)
+    fake_council_client(monkeypatch, fake)
     return fake, ran
 
 
@@ -227,21 +206,19 @@ def test_council_serious_change_still_sends_it_back(world, monkeypatch):
     assert rev["blocking_findings"] == ["TOCTOU: guard before flock"] and rev["follow_ups"] == ["fix a typo"]
 
 
-def test_council_docs_review_runs_one_cheapest_seat_that_also_chairs(world, monkeypatch):
-    import venice_usage.pricing as pricing
+def test_council_docs_review_runs_the_first_seat_that_also_chairs(world, monkeypatch):
     from council.models import Member, Panel
     cfg = world.build([])
-    spec = Panel("spec-review", "fixture", [Member("Editor", "dear", "x"), Member("Skeptic", "cheap", "x")])
+    spec = Panel("spec-review", "fixture", [Member("Editor", "m1", "x"), Member("Skeptic", "m2", "x")])
     fake, ran = _council(monkeypatch, {"recommendation": "fine", "confidence": 8, "blocking_findings": [],
                                        "review_status": "clean", "required_changes": []},
                          panels={"spec-review": spec})
-    monkeypatch.setattr(pricing, "price_row", {"dear": {"input": 2, "output": 15},
-                                               "cheap": {"input": 1, "output": 3}}.get)
     rev = COUNCIL_DOCS_REVIEW(cfg, "diff", item_id="x")
     assert rev["review_status"] == "clean" and rev["ok"]
-    assert [[m.model for m in p.members] for p in ran] == [["cheap"]]
-    assert [c["model"] for c in fake.calls] == ["cheap"]           # the seat chairs itself
+    assert [[m.model for m in p.members] for p in ran] == [["m1"]]
+    assert [c["model"] for c in fake.calls] == ["m1"]              # the seat chairs itself
     assert "spec-review, one seat" in rev["summary"]
+    assert "Council run" in rev["markdown"].splitlines()[0]
 
 
 # ----------------------------------------------------------------------------- Claude docs reviewer

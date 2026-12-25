@@ -1,7 +1,7 @@
 """Lenient JSON extraction for model responses.
 
-Even with Venice's `response_format: json_object`, some models (notably the
-Claude family, e.g. claude-opus-4-8) intermittently wrap their JSON in a
+Even when asked for bare JSON, some models (notably the Claude family)
+intermittently wrap it in a
 markdown ```json ... ``` fence or surround it with prose. A strict
 `json.loads` then fails and the whole panelist/chair result is discarded. This
 helper recovers the JSON object from those shapes.
