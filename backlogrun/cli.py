@@ -959,7 +959,11 @@ def _council_panel_review(cfg: Config, diff_text: str, *, item_id: str, repo: st
         from council.prompts import REVIEW_SYNTH_OUTPUT
         from council import plans
         settings, panels = load_panels(None)
-        client = plans.RunClient(plans.PlanClient(plans.PlanConfig.from_settings(settings)), command="backlog-run")
+        # `repo` is git's own answer for the checkout this runner made the diff in (_jev_repo_identity), so it
+        # says where the text came from; it is None when that is not certain.
+        config = plans.PlanConfig.from_settings(settings)
+        client = plans.RunClient(plans.PlanClient(config, google_ok=plans.google_allowed(config, repo)),
+                                 command="backlog-run")
         problem = client.prepare()
         if problem:
             return {"ok": False, "summary": f"REVIEW FAILED: {problem}", "markdown": ""}

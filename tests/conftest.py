@@ -54,7 +54,7 @@ def _no_live_council_jev(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_live_council_tools(tmp_path, monkeypatch):
-    """No test may start the real claude or codex tools, which use the owner's plans, or write the
+    """No test may start the real claude, codex or agy tools, which use the owner's plans, or write the
     live run log. A test that needs a tool passes its own `find` and `run`, or patches both here
     (tests/test_council_plans_run.py)."""
     from council import plans
@@ -90,7 +90,8 @@ def fake_council_client(monkeypatch, fake):
     from types import SimpleNamespace
     from council import plans
     client = plans.RunClient(SimpleNamespace(
-        available_tools=lambda: ["codex"], out={}, config=plans.PlanConfig(),
+        available_tools=lambda: ["codex"], out={}, moved=[], held={}, config=plans.PlanConfig(),
+        chain=lambda model: [],
         answer=lambda model, system, user, **kw: (fake.complete(model, system, user, **kw), plans.Route("codex", model))))
     monkeypatch.setattr(plans, "RunClient", lambda *args, **kw: client)
     return fake

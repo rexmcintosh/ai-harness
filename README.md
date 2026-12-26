@@ -34,7 +34,7 @@ original Hetzner setup and are retained as history.
 
 ## Components (the AI layer)
 
-- [`council/`](council/README.md) — review panel on the Claude and ChatGPT plans. `review`/`ask`,
+- [`council/`](council/README.md) — review panel on the ChatGPT, Claude and Google plans. `review`/`ask`,
   plus `compare` (rank N candidate solutions — "waste tokens, save time") and `sweep`
   (autonomous repo-wide security research).
 - [`watchdog/`](watchdog/README.md) — autonomous SRE: watches the system's own moving

@@ -1,7 +1,8 @@
-# Council panels: data, not code. Every call runs on the owner's Claude and ChatGPT plans, through the
-# `claude` and `codex` command-line tools. A seat names a route from [settings.plans], not a vendor
-# model id. Seats ask from different roles; most run on Codex because most changes here are written by
-# Claude, and the Adversary is always a non-Claude seat (tests/test_council_plans_run.py checks it).
+# Council panels: data, not code. Every call runs on one of the owner's plans, through the `claude`,
+# `codex` and `agy` (Google Gemini) command-line tools. A seat names a route from [settings.plans], not
+# a vendor model id. Seats ask from different roles; most run on Codex because most changes here are
+# written by Claude. Every panel has one Google seat, and the Adversary is always on Codex
+# (tests/test_council_plans_run.py checks it).
 
 [settings]
 default_panel = "decision"
@@ -23,11 +24,15 @@ chair_max_completion_tokens = 12000
 # `match` is a name used below or a prefix of one (longest wins); `*` is everything else.
 # `fallback` answers only while the first tool is out: its plan limit is reached, or it is missing or
 # not logged in. The report then says REDUCED PANEL and names the reason. Any other failure is a
-# failed seat, never a silent change of model.
+# failed seat, never a silent change of model. The Google seat has one more rule: a slow, blocked or
+# broken call goes to the fallback too, and the report names it.
 # Mid-tier models for seats and the strongest for chairs, to protect the plan limits. Timeouts come
 # from the measurements in docs/council-backup-mode-2026-11-04.md, with room for 200 KB of input.
 [settings.plans]
 max_concurrent = 4      # children at once, per run
+# Whose work may go to Google, by checkout folder name. Any other repository, or none, uses the seat's fallback. Only public
+# repositories belong here; the owner's own additions go in ~/.config/council/google-repos.txt.
+google_repos   = ["ai-harness"]
 
 # The chairs: the strongest of each plan, at high effort.
 [[settings.plans.routes]]
@@ -64,6 +69,21 @@ effort   = "medium"
 timeout  = 300
 fallback = { tool = "codex", model = "gpt-6.1-terra", effort = "medium", timeout = 300 }
 
+# Google Gemini, one seat per panel. Medium effort found the same known bug as high, 3 of 3, for about
+# half of a plan limit that other work shares (docs/council-neon-seat-2026-12-25.md). The second
+# fallback matters: where Google may not be used, Codex is first, and it can be out too.
+[[settings.plans.routes]]
+match    = "neon-seat"
+tool     = "agy"
+model    = "gemini-4-neon-medium"
+timeout  = 200
+[settings.plans.routes.fallback]
+tool     = "codex"
+model    = "gpt-6.1-terra"
+effort   = "medium"
+timeout  = 300
+fallback = { tool = "claude", model = "claude-sonnet-5-5", effort = "medium", timeout = 300 }
+
 [[settings.plans.routes]]
 match    = "*"
 tool     = "codex"
@@ -96,7 +116,7 @@ file:line, or say the change is sound and why.
 
 [[panels.code-review.members]]
 name   = "Security Officer"
-model  = "codex-seat"
+model  = "neon-seat"
 system = """
 You are a CSO who has run real incident response. Zero noise is more important than
 zero misses — a report with 3 real findings beats 3 real + 12 theoretical. Hunt:
@@ -137,7 +157,7 @@ Take a position and defend it.
 
 [[panels.decision.members]]
 name   = "Eng Manager"
-model  = "codex-seat"
+model  = "neon-seat"
 system = """
 You are a pragmatic engineering manager. Judge feasibility, effort, and the cheapest
 path that actually works. Boring by default. Flag the option that will hurt at 3am.
@@ -179,7 +199,7 @@ gate. Then name the one bet the whole thing rests on.
 
 [[panels.brainstorm.members]]
 name   = "Designer"
-model  = "codex-seat"
+model  = "neon-seat"
 system = """
 You are a product designer obsessed with the emotional arc. Where is the magical
 moment? Where would a real user feel friction, confusion, or boredom? Taste is
@@ -203,7 +223,7 @@ including low-confidence ones (mark them tentative). No compliments.
 
 [[panels.red-team.members]]
 name   = "Security Officer"
-model  = "codex-seat"
+model  = "neon-seat"
 system = """
 You are a CSO in comprehensive mode: surface anything that MIGHT be a real issue, flag
 uncertain ones as TENTATIVE. Cover secrets, authz, injection, supply chain, trust
@@ -260,7 +280,7 @@ five minutes of contact with reality.
 
 [[panels.spec-review.members]]
 name   = "Implementer"
-model  = "codex-seat"
+model  = "neon-seat"
 system = """
 You are the engineer who has to BUILD this from the doc alone, with no author to ask.
 You are NOT here to bless the plan. For every section ask: could I implement this as

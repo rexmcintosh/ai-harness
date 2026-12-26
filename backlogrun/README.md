@@ -148,7 +148,7 @@ Environment overrides: `BACKLOG_PATH`, `BACKLOG_RUN_STATE`, `BACKLOG_RUN_PROJECT
 `BACKLOG_RUN_TG=0` (no Telegram), `BACKLOG_RUN_TG_CHAT`, `BACKLOG_RUN_TG_SEND`,
 `BACKLOG_RUN_ENV_FILE`.
 
-The council step runs on the owner's Claude and ChatGPT plans and needs no key
+The council step runs on the owner's ChatGPT, Claude and Google plans and needs no key
 (`council/README.md`). The worker receives no credentials.
 
 ## Cron
