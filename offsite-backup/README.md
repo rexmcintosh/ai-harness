@@ -17,7 +17,8 @@ and `migration-archive` are included directly and are not duplicated into stagin
 Excludes `node_modules`, `.venv`, `venv`, `__pycache__`, `.cache`, `.npm`, `.rustup`,
 `.local/share/pipx/venvs`, `.cargo/registry`, `projects/ultimate-portugal/dist` (build
 output that a deploy replaces while the backup reads it; rebuild it with `npm run
-build`), and the runner's own machine-bound
+build`), T3 Code's undo points (`.git/refs/t3` in every ordinary checkout, see
+[T3 undo points](#t3-undo-points)), and the runner's own machine-bound
 `.config/restic-offsite` credentials, which live in the Bitwarden recovery record. Check these exclusions before
 placing unique files inside those directories. Backups preserve links but do not
 follow them. Data outside `/home/dev`, remote Supabase/Postgres databases, macOS
@@ -139,8 +140,11 @@ with configured credentials removed and without recording restored file contents
 Its presence does not indicate current failure; use status and timestamps. Timeouts
 and diagnostic write failures still fail the operation visibly. Status records backup ID, times, database
 count and verification result. `last-success.json` separately preserves the last
-verified snapshot and probe across failed later runs. No notification channel is added by this setup;
-use these checks to verify health. Repository structure and a recovery-probe
+verified snapshot and probe across failed later runs. The watchdog reads these files and
+the service state every 30 minutes and alerts when a run fails, stops without a result,
+leaves its snapshot unverified, or when no run has passed for 30 hours. It cannot tell a
+run started by hand from one that died, so start runs through the service. After a good
+run by hand, `systemctl --user reset-failed restic-offsite.service` clears an old failure. Repository structure and a recovery-probe
 restore are tested on each run; this does not read every stored data pack.
 Run periodic `restic check --read-data` when a full integrity audit is needed.
 
@@ -224,6 +228,53 @@ path under the restored home, remove only that database's `-wal`, `-shm` and
 Check file ownership and permissions, recreate excluded dependencies, and test
 service behavior before replacing the working home. Use the snapshot's database
 copies rather than any earlier raw database archive.
+
+### T3 undo points
+
+T3 Code saves the working files after each chat turn as a Git commit, and keeps a ref to
+it under `.git/refs/t3/`. It uses them for "rewind" and for the diff of a turn. No branch,
+tag or worktree needs them, and T3 makes new ones as it goes.
+
+The backup leaves the loose refs out. Automatic `git gc` moves loose refs into
+`packed-refs` and deletes the files; on 2026-12-27 it did that to about 1,800 of them in
+one repository while restic was reading them, so the run ended with exit code 3. Refs that
+are already in `packed-refs` are still saved. Their commits are ordinary Git objects and
+are backed up like the rest (as copied live files, not one atomic Git snapshot).
+
+Branches, tags and worktrees do not depend on these refs. In a restored repository, T3's
+rewind and turn diffs of old chats say the checkpoint is unavailable; one that was in
+`packed-refs` may show an older value.
+
+To get most of them back, run this in the restored repository before any other Git work
+there. Restored files keep their old dates, so the next automatic `git gc` (after a
+commit or a fetch, for example) may remove unused commits at once. The commands below
+never start one. They stop at the first error, and "rebuilt N undo points" at the end
+means they worked.
+
+It is best effort. A commit names the ref it was made for. If two name the same ref, the
+one with the newest commit date is used, also over a value that is already there. A copy
+of another undo point names the original, so it does not come back.
+
+<!-- rebuild-t3-refs -->
+
+```sh
+(
+  set -eu
+  t=$(mktemp -d)
+  git cat-file --batch-all-objects --batch-check='%(objecttype) %(objectname)' > "$t/objects"
+  sed -n 's/^commit //p' "$t/objects" > "$t/commits"
+  git log --stdin --no-walk --format='%H %s' < "$t/commits" > "$t/log"
+  sed -n 's#^\([0-9a-f]*\) t3 checkpoint ref=\(refs/t3/[^ ]*\)$#update \2 \1#p' "$t/log" > "$t/all"
+  sort -s -u -k2,2 "$t/all" > "$t/updates"
+  git update-ref --stdin < "$t/updates"
+  echo "rebuilt $(wc -l < "$t/updates") undo points"
+  rm -r "$t"
+)
+```
+
+Only `.git/refs/t3` is left out. If any other ref or file disappears during a run, the
+run still fails: a lost branch is a real gap in that snapshot. `git gc` at the wrong
+moment can also cause that. The next run repairs it.
 
 ## Verification
 

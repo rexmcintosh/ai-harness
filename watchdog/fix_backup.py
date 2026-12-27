@@ -5,8 +5,10 @@ starts at boot. This covers the other case: a run that failed or was killed (on
 2026-11-27 a restart killed the catch-up run, and nothing started another).
 
 Rules:
-- The trigger is the watchdog's own backup check (watchdog.triage.check_backup), so the
-  two never disagree: no verified backup for 30 hours.
+- The trigger is the age part of the watchdog's own backup check
+  (watchdog.triage.check_backup): no verified backup for 30 hours. The watchdog also
+  warns as soon as a run fails; this fixer does not act on that, so a failed night
+  gets one new run about 6 hours later, not one at once.
 - Never while a backup runs, and never while the pause file exists (planned work).
 - At most one start per 6 hours. It says STARTED, then FIXED when the run passes its
   check, or PROBLEM once if it does not. After a PROBLEM it starts nothing more until a

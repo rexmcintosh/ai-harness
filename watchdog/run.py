@@ -191,6 +191,17 @@ def _cmd(args) -> str:
         return ""
 
 
+def _user_unit_state(unit: str) -> str:
+    """`systemctl --user is-active`, or "" when the user bus does not answer. Cron sets no
+    XDG_RUNTIME_DIR, and without it systemctl cannot find the bus."""
+    env = {"XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}", **os.environ}
+    try:
+        return subprocess.run(["systemctl", "--user", "is-active", unit], capture_output=True,
+                              text=True, timeout=20, env=env).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def _load_monitors() -> dict:
     """Load watchdog/monitors.toml (the spike-monitor config). Absent/broken -> {} so
     the watchdog still runs its failure checks without it."""
@@ -652,7 +663,11 @@ def collect(now_epoch: int, prior_metrics: dict | None = None) -> tuple[list[Che
     backup_state = Path(os.environ.get("RESTIC_OFFSITE_STATE")
                         or Path.home() / ".local" / "state" / "restic-offsite")
     if backup_state.is_dir():  # only where the off-site backup is installed
-        out.append(check_backup(_read(backup_state / "last-success.json"), now_epoch))
+        # The service state first: a run that ends in between then reads as in progress.
+        unit_state = _user_unit_state("restic-offsite.service")
+        out.append(check_backup(_read(backup_state / "last-success.json"), now_epoch,
+                                # Installed, so a missing record is a fault too, not "no news".
+                                run_text=_read(backup_state / "status.json") or "", unit_state=unit_state))
 
     for unit in SERVICES:
         out.append(check_service_active(unit, _cmd(["systemctl", "is-active", unit])))
