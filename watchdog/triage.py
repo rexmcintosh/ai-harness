@@ -85,13 +85,76 @@ def check_disk(df_output: str, *, threshold: int = 85) -> CheckStatus:
     return CheckStatus("disk", "ok", f"root filesystem {pct}% full")
 
 
+BACKUP_LIMIT_H = 12          # restic-offsite.service TimeoutStartSec
+
+
+def backup_run_problem(run_text: str | None, unit_state: str, now_epoch: float, *,
+                       grace_s: float = 600) -> str:
+    """What is wrong with the newest off-site backup run, or "".
+
+    run_text is restic-offsite's status.json; unit_state is `systemctl --user is-active`
+    for its service ("" when systemd did not answer). Both are needed: a run that dies
+    before it writes anything leaves yesterday's record, and a restart leaves "running"
+    on disk with no failed service. A run in progress is never a problem: its service
+    limit ends it, and then it shows here as failed."""
+    if unit_state in ("active", "activating", "reloading", "deactivating"):
+        return ""
+    service_failed = "the last off-site backup run failed before it recorded a result"
+    if run_text is None:
+        return service_failed if unit_state == "failed" else ""
+    unreadable = "the off-site backup's run record is unreadable"
+    try:
+        data = json.loads(run_text)
+        status = data["status"]
+        started = datetime.fromisoformat(data["started_at"].replace("Z", "+00:00")).timestamp()
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return unreadable
+    stage = data.get("failed_stage") or data.get("stage") or "unknown"
+    if status == "ok":
+        if data.get("verified") is not True:
+            return "the last off-site backup's snapshot was not verified"
+        return service_failed if unit_state == "failed" else ""
+    if status == "running":
+        # No service: a fresh start seen between the two reads gets the grace. No answer
+        # from systemd: only a run past the service's own limit is surely dead.
+        limit = {"failed": 0, "inactive": grace_s}.get(unit_state, BACKUP_LIMIT_H * 3600)
+        if now_epoch - started <= limit:
+            return ""
+        return f"the last off-site backup run stopped without a result (stage: {stage})"
+    if status == "interrupted":
+        return f"the last off-site backup run stopped without a result (stage: {stage})"
+    if status != "failed":
+        return unreadable
+    code = data.get("restic_exit_code")
+    problem = (f"the last off-site backup run failed (stage: {stage}"
+               + (f", restic exit code {code}" if code is not None else "") + ")")
+    if data.get("snapshot_id") and data.get("verified") is not True:
+        problem += f"; its snapshot {str(data['snapshot_id'])[:8]} was not verified"
+    return problem
+
+
 def check_backup(last_success_text: str | None, now_epoch: float, *,
-                 warn_after_h: float = 30, crit_after_h: float = 54) -> CheckStatus:
-    """The off-site backup's last verified run, from restic-offsite's last-success.json.
-    The backup runs daily and checks itself with a test restore, but it has no alert of
-    its own: on 2026-11-27 a restart killed the catch-up run and nothing said so.
-    Older than warn_after_h warns (one missed day plus the 2-hour run), older than
-    crit_after_h is crit."""
+                 warn_after_h: float = 30, crit_after_h: float = 54,
+                 run_text: str | None = None, unit_state: str = "") -> CheckStatus:
+    """The off-site backup: the age of its last verified run (last-success.json), and,
+    when the caller passes them, how the newest run ended (see backup_run_problem).
+
+    Age alone is late: on 2026-12-27 a run failed at 07:26 and the watchdog said "all
+    checks ok", because the good backup of the day before was 24 h old. A failed run
+    warns at once; age still decides crit."""
+    status = _backup_age(last_success_text, now_epoch, warn_after_h, crit_after_h)
+    problem = backup_run_problem(run_text, unit_state, now_epoch)
+    if not problem:
+        return status
+    return CheckStatus(status.name, "warn" if status.level == "ok" else status.level,
+                       f"{problem}; {status.summary}", evidence=status.evidence)
+
+
+def _backup_age(last_success_text: str | None, now_epoch: float,
+                warn_after_h: float, crit_after_h: float) -> CheckStatus:
+    """The last verified run, from restic-offsite's last-success.json. The backup runs
+    daily and checks itself with a test restore. Older than warn_after_h warns (one
+    missed day plus the run), older than crit_after_h is crit."""
     if last_success_text is None:
         return CheckStatus("backup", "warn", "no verified off-site backup on record")
     try:

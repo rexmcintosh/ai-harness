@@ -604,6 +604,116 @@ assert backup.snapshot_databases(home, home / 'stage') == []
         backup.restic(self.config, ['restore', verified['snapshot_id'], '--target', str(target)])
         self.assertEqual((target / str(source).lstrip('/')).read_text(), 'verified')
 
+    def make_t3_repo(self):
+        """A Git repository with a commit, a branch named t3/work and a T3 undo point."""
+        repo = self.home / 'projects/app'
+        repo.mkdir(parents=True, exist_ok=True)
+        (repo / 'work.txt').write_text('committed work')
+        git = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'gc.auto=0']
+        checkpoint = 'refs/t3/orchestration-v2/checkpoints/c2NvcGU/ordinal/1'
+        def run(*args):
+            return subprocess.run(['git', '-C', str(repo), *git, *args], check=True,
+                                  capture_output=True, text=True).stdout.strip()
+        run('init', '-q', '-b', 'main')
+        run('add', 'work.txt')
+        run('commit', '-q', '-m', 'work')
+        run('branch', 't3/work')
+        undo = run('commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', f't3 checkpoint ref={checkpoint}')
+        run('update-ref', checkpoint, undo)
+        return repo, checkpoint, undo
+
+    def vanishing_restic(self, item, unless=''):
+        """A restic that loses `item` during the backup, as recorded on 2026-12-27.
+        With `unless`, it loses it only when that --exclude is absent."""
+        line = json.dumps({'message_type': 'error', 'error': {'Op': 'lstat', 'Path': str(item), 'Err': 2},
+                           'during': 'archival', 'item': str(item)})
+        executable = self.base / 'vanishing-restic'
+        executable.write_text(
+            '#!/usr/bin/python3\nimport os,sys\nargs=sys.argv[1:]\n'
+            f'covered={unless!r} and any(a=="--exclude" and b=={unless!r} for a,b in zip(args,args[1:]))\n'
+            'if "backup" in args and not covered:\n'
+            f' print({line!r},file=sys.stderr);sys.exit(3)\n'
+            'os.execv("/usr/bin/restic",["restic",*args])\n')
+        executable.chmod(0o700)
+        self.config['restic'] = str(executable)
+
+    # git gc packed T3's undo points while restic read them, and the run failed (2026-12-27).
+    def test_vanished_t3_refs_do_not_fail_the_backup(self):
+        repo, checkpoint, _ = self.make_t3_repo()
+        backup.restic(self.config, ['init'])
+        self.vanishing_restic(repo / '.git' / checkpoint, unless='.git/refs/t3')
+        backup.run_backup(self.config)
+        status = json.loads((self.state / 'status.json').read_text())
+        self.assertEqual((status['status'], status['verified']), ('ok', True))
+
+    @unittest.skipIf(os.geteuid() == 0, 'root can read everything')
+    def test_real_restic_never_reads_t3_refs(self):
+        repo, checkpoint, _ = self.make_t3_repo()
+        (repo / '.git' / checkpoint).chmod(0)
+        backup.restic(self.config, ['init'])
+        backup.run_backup(self.config)
+        self.assertEqual(json.loads((self.state / 'status.json').read_text())['status'], 'ok')
+
+    # Any other lost ref can be a branch: that is a gap in the snapshot, not noise.
+    def test_other_vanished_ref_still_fails_the_backup(self):
+        repo, _, _ = self.make_t3_repo()
+        backup.restic(self.config, ['init'])
+        self.vanishing_restic(repo / '.git/refs/heads/main')
+        with self.assertRaises(subprocess.CalledProcessError):
+            backup.run_backup(self.config)
+        status = json.loads((self.state / 'status.json').read_text())
+        self.assertEqual((status['status'], status['restic_exit_code']), ('failed', 3))
+        self.assertFalse((self.state / 'last-success.json').exists())
+
+    @unittest.skipIf(os.geteuid() == 0, 'root can read everything')
+    def test_other_unreadable_file_still_fails_the_backup(self):
+        repo, _, _ = self.make_t3_repo()
+        (repo / '.git/refs/heads/main').chmod(0)
+        backup.restic(self.config, ['init'])
+        with self.assertRaises(subprocess.CalledProcessError) as caught:
+            backup.run_backup(self.config)
+        self.assertEqual(caught.exception.returncode, 3)
+        self.assertEqual(json.loads((self.state / 'status.json').read_text())['status'], 'failed')
+        self.assertFalse((self.state / 'last-success.json').exists())
+
+    def test_repository_restored_without_t3_refs_is_whole_and_undo_points_can_be_rebuilt(self):
+        repo, checkpoint, undo = self.make_t3_repo()
+        # A second one was packed, then moved on: the backup keeps only its old value.
+        moved = checkpoint[:-1] + '2'
+        def commit(date):
+            env = dict(os.environ, GIT_COMMITTER_DATE=date, GIT_AUTHOR_DATE=date, GIT_AUTHOR_NAME='t',
+                       GIT_COMMITTER_NAME='t', GIT_AUTHOR_EMAIL='t@example.invalid',
+                       GIT_COMMITTER_EMAIL='t@example.invalid')
+            sha = subprocess.run(['git', '-C', str(repo), 'commit-tree', 'HEAD^{tree}', '-m',
+                                  f't3 checkpoint ref={moved}'], env=env, check=True,
+                                 capture_output=True, text=True).stdout.strip()
+            subprocess.run(['git', '-C', str(repo), 'update-ref', moved, sha], check=True)
+            return sha
+        old = commit('2026-12-26T10:00:00Z')
+        subprocess.run(['git', '-C', str(repo), 'pack-refs', '--include', moved, '--no-all'], check=True)
+        new = commit('2026-12-27T10:00:00Z')
+        backup.restic(self.config, ['init'])
+        backup.run_backup(self.config)
+        snapshot = json.loads((self.state / 'last-success.json').read_text())['snapshot_id']
+        target = self.base / 'restore'
+        backup.restic(self.config, ['restore', snapshot, '--target', str(target)])
+        restored = target / str(repo).lstrip('/')
+        def git(*args, **kw):
+            return subprocess.run(['git', '-C', str(restored), *args], check=True,
+                                  capture_output=True, text=True, **kw).stdout.strip()
+        self.assertEqual(git('for-each-ref', '--format=%(refname)'),
+                         f'refs/heads/main\nrefs/heads/t3/work\n{moved}')
+        self.assertEqual(git('rev-parse', moved), old)
+        git('fsck', '--full', '--strict')
+        self.assertEqual(git('status', '--porcelain'), '')
+        self.assertEqual(git('log', '-1', '--format=%s', 't3/work'), 'work')
+        # The undo point's commit is in the backup and names its own ref (README recipe).
+        recipe = Path(__file__).with_name('README.md').read_text()
+        recipe = recipe.split('<!-- rebuild-t3-refs -->')[1].split('```sh\n')[1].split('```')[0]
+        subprocess.run(['sh', '-eu', '-c', recipe], cwd=restored, check=True, capture_output=True)
+        self.assertEqual(git('rev-parse', checkpoint), undo)
+        self.assertEqual(git('rev-parse', moved), new)
+
     def test_partial_backup_fails_without_retention_or_success(self):
         backup.restic(self.config, ['init'])
         backup.run_backup(self.config)

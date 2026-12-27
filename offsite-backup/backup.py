@@ -29,6 +29,11 @@ SKIP_DIRS = {'node_modules', '.venv', 'venv', '__pycache__', '.cache', '.npm', '
 # made the run fail (2026-12-11). Rebuild it with `npm run build`. Rex, 2026-12-24.
 EXCLUDED_RELATIVE = ('.local/share/pipx/venvs', '.cargo/registry', '.config/restic-offsite',
                      'projects/ultimate-portugal/dist')
+# T3 Code's undo points, in every ordinary checkout. Automatic `git gc` moves loose refs
+# into packed-refs, and many of these vanished while restic read them (2026-12-27). Their
+# commits are backed up like other Git objects; README's recipe rebuilds most refs. Never
+# widen this to other refs: a vanished branch is a gap in the snapshot and must fail the run.
+EXCLUDED_ANYWHERE = ('.git/refs/t3',)
 CONFIG = Path.home() / '.config/restic-offsite/config.json'
 STDERR_TAIL = 32768
 STDOUT_LIMIT = 1024 * 1024
@@ -512,6 +517,8 @@ def run_backup(config):
                     args += ['--exclude', pattern]
             for relative in EXCLUDED_RELATIVE:
                 args += ['--exclude', str(home / relative)]
+            for pattern in EXCLUDED_ANYWHERE:
+                args += ['--exclude', pattern]
             # A verify cache left by a killed run is scratch metadata, not data to keep.
             escaped_state = ''.join('\\' + c if c in '\\*?[]' else c for c in str(configured_state))
             args += ['--exclude', escaped_state + '/verify-cache-*']
