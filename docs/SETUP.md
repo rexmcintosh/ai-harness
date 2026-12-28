@@ -28,7 +28,7 @@ only; see [MESH-ONLY-LOCKDOWN.md](MESH-ONLY-LOCKDOWN.md)).
   - **MacBook linked (2026-12-03):** the VM links to `RexMB` (environment
     `263ba930-8bf0-4220-a2a8-eab8d46014c8`) at `https://rexmb.taila64e8f.ts.net`
     (the Mac's own `tailscale serve` of its T3 desktop server, 127.0.0.1:3773),
-    full-access, expires 2027-01-02. Agents here can start threads on the Mac
+    full-access, expires 2027-01-27 (renewed 2026-12-28). Agents here can start threads on the Mac
     (`t3_thread_launch` with that environmentId; pass `modelSelection`, Mac
     scratch projects have no default model). Re-link before expiry: on the Mac
     `~/.t3/bin/t3 pair --label bebop-vm-agents` (over `ssh rexmcintosh@rexmb`),
