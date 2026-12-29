@@ -10,7 +10,7 @@
 
 The runners may make the content changes their prompts and decision processor authorize, including publication paths available to their credentials. They must not overlap a locked repository run. They exclude unrelated repositories and any action outside the engine’s prompt or decision data.
 
-**Secrets, names only:** `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `BENTO_SHARED_PUBLISHABLE_KEY`, `BENTO_SHARED_SECRET_KEY`, `BENTO_SWIMTRACK_SITE_UUID`, `SWIMTRACK_DRAFT_APPROVAL_SECRET`, `N8N_WEBHOOK_URL`, and additional keys loaded by the poller from `~/.env`.
+**Secrets, names only:** `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `BENTO_SHARED_PUBLISHABLE_KEY`, `BENTO_SHARED_SECRET_KEY`, `BENTO_SWIMTRACK_SITE_UUID`, `SWIMTRACK_DRAFT_APPROVAL_SECRET`, and additional keys loaded by the poller from `~/.env`.
 
 ## Success and evidence
 
