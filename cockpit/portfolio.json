@@ -134,7 +134,7 @@
   ],
   "coverage_notes": [
     "MeetTrack supply jobs are intentionally paused. Their silence is not a failure.",
-    "Remote-only n8n, Bento, Zernio, other devices, and remaining expected-output checks are not fully connected.",
+    "Remote-only Bento, Zernio, other devices, and remaining expected-output checks are not fully connected.",
     "Other inventoried projects still need initiative-level assessment: NATO-support, Santa_Amaro_Home_Renovation, aris-management-website, bank-sales, blkout-dice-roller, bubblepop-art, caimcintosh-website, combat-arms-transition, crypto-portfolio, dump, finance-tracker, game-idea-aaow-civil-war, game-idea-prydain-tower, govcon-hunt-list, liam_mobility, macmcintosh, monthly-bidding, roam, splash_poller, tax-advisor.",
     "The five initiative summaries use dated audit evidence. Refreshing the page does not make those outcome observations new."
   ]
