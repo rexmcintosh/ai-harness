@@ -36,10 +36,13 @@ backup must pass repository metadata checks and an exact-snapshot recovery-probe
 restore before retention runs. Failed or partial uploads never run retention.
 Prune runs after successful Sunday backups to reclaim unused data. An exclusive
 local lock prevents overlapping staging work. Only online database copies are
-staged locally. Backups and probe restores use `--no-cache` to limit local disk
-usage. Repository checks use a fresh private temporary metadata cache, then
-remove it, so repeated trees do not download the same pack repeatedly. No cache
-is retained between checks. Allow space for that temporary metadata as well.
+staged locally. The upload step keeps a private metadata cache in
+`~/.local/state/restic-offsite/backup-cache`, described in
+[Backup cache](#backup-cache). Probe restores, retention, unlock and manual
+`restic-offsite restic` commands use `--no-cache`. Repository checks use a fresh
+private temporary metadata cache, then remove it, so repeated trees do not download
+the same pack repeatedly. No check cache is retained between checks. Allow space for
+that temporary metadata as well.
 
 ## B2 account setup
 
@@ -187,11 +190,36 @@ If a partial snapshot exists, diagnose unreadable/changing files and rerun.
 Never bypass the failed-backup check or remove a repository lock while a backup
 is running. A failed backup leaves the timer's service visibly failed and cleans
 only its own SQLite staging directory. The runner needs free space for roughly
-twice the active SQLite file and WAL sizes plus a 512 MiB reserve. The recovery record
+twice the active SQLite file and WAL sizes plus a 512 MiB reserve, on top of the
+kept backup cache and the temporary check cache (each about 0.5 GB in January 2027). The recovery record
 must live outside this machine. A bucket-scoped read/write key can also delete
 backups if the `dev` account is compromised. This setup protects against machine
 loss; it does not promise immutable recovery after an account compromise. Encrypted backups of local secrets do not replace
 that record.
+
+## Backup cache
+
+restic compares each folder with its listing in the previous snapshot. Without a
+local cache it reads every one of those listings from B2, one request per folder,
+even when nothing changed. On 2027-01-01 that cost about 0.65 seconds per folder
+across roughly 81,000 folders, so the run approached its 10-hour `restic_timeout`
+while reading almost no file data. A test listing of 62 folders took 98 seconds
+without a cache, 37 seconds with an empty cache and 9 seconds with a warm one.
+
+The upload step therefore passes `--cache-dir ~/.local/state/restic-offsite/backup-cache`.
+The runner creates it with mode 700, excludes it from every snapshot and never
+removes it, also after a failed run. If a link or a file has that name, the run fails
+at the upload stage and changes nothing there. It holds encrypted copies of the repository index and of the packs that
+hold folder listings: about 0.5 GB in January 2027 (463 MB of listing packs and
+57 MB of index). It grows with new folders and shrinks when Sunday's prune removes
+old packs. It has no size limit of its own: it can only hold copies of repository
+metadata, so it stays near that size. Only the upload uses it. Checks keep their own
+fresh cache.
+
+The folder is disposable. Delete it only while no backup runs
+(`systemctl --user is-active restic-offsite.service` prints `inactive` or `failed`).
+The next run downloads it again, which makes that run slower. To go back to no
+cache, install an earlier runner and then delete the folder.
 
 ## Recover on a replacement VM
 
@@ -339,7 +367,8 @@ A no-cache repository metadata check took about twelve minutes. The same check
 with a fresh temporary metadata cache completed in about one second. Automated
 verification now uses that private per-check cache and removes it on normal
 success or failure. SIGKILL or power loss can leave temporary files behind.
-Backups and probe restores continue without a persistent cache.
+Until 2027-01-01, backups and probe restores ran without a persistent cache. Since
+then the upload keeps one; see [Backup cache](#backup-cache).
 
 Thirteen focused backup tests pass, including cache cleanup after verification
 success and failure. The full suite reports 2,157 passes, one skip, and the same

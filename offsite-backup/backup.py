@@ -40,6 +40,10 @@ STDOUT_LIMIT = 1024 * 1024
 TERMINAL = ('ok', 'failed', 'interrupted')
 DISK_RESERVE = 512 * 1024 * 1024
 STATE_RELATIVE = Path('.local/state/restic-offsite')
+# Kept restic metadata cache for the backup step only. Without it every unchanged
+# folder costs a round trip to the cloud to read its previous listing; on 2027-01-01
+# that was about 0.65 s per folder, and runs neared restic_timeout. Safe to delete.
+BACKUP_CACHE = 'backup-cache'
 
 
 class Terminated(RuntimeError):
@@ -157,7 +161,11 @@ def restic(config, args, capture=False):
             env.pop(key)
     env.update(RESTIC_REPOSITORY=config['repository'], RESTIC_PASSWORD=config['password'],
                AWS_ACCESS_KEY_ID=config['access_key'], AWS_SECRET_ACCESS_KEY=config['secret_key'])
-    command = [config.get('restic', '/usr/bin/restic'), '--no-cache', *args]
+    # Only the backup step passes a kept cache (see run_backup); every other command,
+    # including manual ones, runs without one.
+    cache = config.get('_cache_dir')
+    cache_args = ['--cache-dir', cache] if cache else ['--no-cache']
+    command = [config.get('restic', '/usr/bin/restic'), *cache_args, *args]
     timeout = config.get('restic_timeout', 10 * 60 * 60)
     if '_deadline' in config:
         # Stay inside the run budget so the runner, not systemd, records a timeout.
@@ -522,9 +530,12 @@ def run_backup(config):
             # A verify cache left by a killed run is scratch metadata, not data to keep.
             escaped_state = ''.join('\\' + c if c in '\\*?[]' else c for c in str(configured_state))
             args += ['--exclude', escaped_state + '/verify-cache-*']
+            # The kept cache holds encrypted copies of repository metadata, not data to keep.
+            args += ['--exclude', escaped_state + '/' + BACKUP_CACHE]
             status['stage'] = 'backup'
             atomic_json(state / 'status.json', status)
-            result = restic(config, args, capture=True)
+            cache_config = dict(config, _cache_dir=_backup_cache(configured_state, state))
+            result = restic(cache_config, args, capture=True)
             events = (json.loads(line) for line in reversed(result.stdout.splitlines()) if line)
             summary = next(e for e in events if e.get('message_type') == 'summary')
             # The run stays "running" until cleanup; only last-success records a verified snapshot.
@@ -567,6 +578,22 @@ def run_backup(config):
                     if not already_failed:
                         raise
                     print('Could not remove database staging; original failure preserved.', file=sys.stderr)
+
+
+def _backup_cache(configured_state, state):
+    """Return the kept cache path for restic; it must be a private real directory."""
+    locked = state / BACKUP_CACHE
+    if locked.is_symlink() or (locked.exists() and not locked.is_dir()):
+        # Never follow a link or delete a file placed at this name; stop visibly instead.
+        raise ValueError('Unsafe backup paths: backup cache must be a real directory')
+    locked.mkdir(mode=0o700, exist_ok=True)
+    info = locked.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+        raise ValueError('Unsafe backup paths: backup cache must be a private directory')
+    if stat.S_IMODE(info.st_mode) & 0o077:
+        locked.chmod(0o700)
+    # Child processes need the real path. Only this process holds the directory fd.
+    return str(configured_state / BACKUP_CACHE)
 
 
 def verify(config):

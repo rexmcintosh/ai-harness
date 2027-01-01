@@ -1052,6 +1052,78 @@ assert backup.snapshot_databases(home, home / 'stage') == []
         self.assertIn(str(self.state / 'sqlite/recovery-probe.txt'), next(a for a in args if a[0] == 'dump'))
         self.assertFalse(any('/proc/self/fd/' in arg for command in args for arg in command))
 
+    # Without a kept cache every unchanged folder needs a cloud round trip (2027-01-01).
+    def test_backup_step_keeps_a_private_cache_that_is_reused_and_not_uploaded(self):
+        backup.restic(self.config, ['init'])
+        (self.home / 'notes.txt').write_text('kept')
+        calls = self.base / 'calls'
+        executable = self.base / 'cache-args'
+        executable.write_text(f'#!/bin/sh\necho "$*" >> {calls}\nexec /usr/bin/restic "$@"\n')
+        executable.chmod(0o700)
+        self.config['restic'] = str(executable)
+        cache = self.state / backup.BACKUP_CACHE
+        backup.run_backup(self.config)
+        self.assertTrue(cache.is_dir())
+        self.assertEqual(cache.stat().st_mode & 0o777, 0o700)
+        cached = sorted(p for p in cache.rglob('*') if p.is_file() and '/index/' in str(p))
+        self.assertTrue(cached, 'restic wrote no index into the kept cache')
+        first = {p: p.stat().st_ino for p in cached}
+        backup.run_backup(self.config)
+        self.assertEqual(json.loads((self.state / 'status.json').read_text())['status'], 'ok')
+        # The second run finds the first run's cached index files untouched.
+        self.assertEqual({p: p.stat().st_ino for p in first if p.exists()}, first)
+        lines = calls.read_text().splitlines()
+        uploads = [line for line in lines if ' backup ' in f' {line} ']
+        self.assertEqual(len(uploads), 2)
+        for line in uploads:
+            self.assertTrue(line.startswith(f'--cache-dir {cache} backup '), line)
+            self.assertNotIn('--no-cache', line.split())
+        # Every other command keeps running without a kept cache.
+        for line in lines:
+            if line not in uploads:
+                self.assertTrue(line.startswith('--no-cache '), line)
+                self.assertNotIn(str(cache), line)
+        listing = subprocess.run(['/usr/bin/restic', '--no-cache', '--no-lock', 'ls', 'latest'],
+                                 env=dict(os.environ, RESTIC_REPOSITORY=self.config['repository'],
+                                          RESTIC_PASSWORD=self.config['password']),
+                                 capture_output=True, text=True, check=True).stdout
+        self.assertIn(str(self.home / 'notes.txt'), listing)
+        self.assertNotIn(backup.BACKUP_CACHE, listing)
+
+    def test_backup_cache_never_follows_a_link_or_deletes_a_file(self):
+        outside = self.base / 'outside'
+        outside.mkdir()
+        cache = self.state / backup.BACKUP_CACHE
+        cache.symlink_to(outside)
+        with self.assertRaises(ValueError):
+            backup._backup_cache(self.state, self.state)
+        self.assertTrue(cache.is_symlink())
+        self.assertEqual(list(outside.iterdir()), [])
+        cache.unlink()
+        cache.write_text('not a cache')
+        with self.assertRaises(ValueError):
+            backup._backup_cache(self.state, self.state)
+        self.assertEqual(cache.read_text(), 'not a cache')
+        cache.unlink()
+        self.assertEqual(backup._backup_cache(self.state, self.state), str(cache))
+        self.assertTrue(cache.is_dir() and not cache.is_symlink())
+
+    def test_failed_backup_keeps_the_cache(self):
+        backup.restic(self.config, ['init'])
+        cache = self.state / backup.BACKUP_CACHE
+        cache.mkdir(mode=0o700)
+        (cache / 'kept').write_text('metadata')
+        (self.state / 'verify-cache-old').mkdir()
+        executable = self.base / 'backup-fails'
+        executable.write_text('#!/bin/sh\ncase " $* " in *" backup "*) exit 1;; esac\nexec /usr/bin/restic "$@"\n')
+        executable.chmod(0o700)
+        self.config['restic'] = str(executable)
+        with self.assertRaises(subprocess.CalledProcessError):
+            backup.run_backup(self.config)
+        self.assertEqual((cache / 'kept').read_text(), 'metadata')
+        self.assertFalse((self.state / 'verify-cache-old').exists())
+        self.assertFalse((self.state / 'sqlite').exists())
+
     def test_database_removed_before_open_is_skipped(self):
         db = self.make_db()
         real_connect = sqlite3.connect
