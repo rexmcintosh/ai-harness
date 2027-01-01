@@ -532,9 +532,9 @@ def run_backup(config):
             args += ['--exclude', escaped_state + '/verify-cache-*']
             # The kept cache holds encrypted copies of repository metadata, not data to keep.
             args += ['--exclude', escaped_state + '/' + BACKUP_CACHE]
-            cache_config = dict(config, _cache_dir=_backup_cache(configured_state, state))
             status['stage'] = 'backup'
             atomic_json(state / 'status.json', status)
+            cache_config = dict(config, _cache_dir=_backup_cache(configured_state, state))
             result = restic(cache_config, args, capture=True)
             events = (json.loads(line) for line in reversed(result.stdout.splitlines()) if line)
             summary = next(e for e in events if e.get('message_type') == 'summary')
@@ -584,8 +584,8 @@ def _backup_cache(configured_state, state):
     """Return the kept cache path for restic; it must be a private real directory."""
     locked = state / BACKUP_CACHE
     if locked.is_symlink() or (locked.exists() and not locked.is_dir()):
-        # Only this runner writes here; never follow a link placed at this name.
-        locked.unlink()
+        # Never follow a link or delete a file placed at this name; stop visibly instead.
+        raise ValueError('Unsafe backup paths: backup cache must be a real directory')
     locked.mkdir(mode=0o700, exist_ok=True)
     info = locked.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():

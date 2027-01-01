@@ -1090,16 +1090,23 @@ assert backup.snapshot_databases(home, home / 'stage') == []
         self.assertIn(str(self.home / 'notes.txt'), listing)
         self.assertNotIn(backup.BACKUP_CACHE, listing)
 
-    def test_backup_cache_never_follows_a_link(self):
+    def test_backup_cache_never_follows_a_link_or_deletes_a_file(self):
         outside = self.base / 'outside'
         outside.mkdir()
-        (self.state / backup.BACKUP_CACHE).symlink_to(outside)
-        path = backup._backup_cache(self.state, self.state)
-        self.assertEqual(path, str(self.state / backup.BACKUP_CACHE))
-        self.assertFalse((self.state / backup.BACKUP_CACHE).is_symlink())
-        self.assertTrue((self.state / backup.BACKUP_CACHE).is_dir())
-        self.assertTrue(outside.is_dir())
+        cache = self.state / backup.BACKUP_CACHE
+        cache.symlink_to(outside)
+        with self.assertRaises(ValueError):
+            backup._backup_cache(self.state, self.state)
+        self.assertTrue(cache.is_symlink())
         self.assertEqual(list(outside.iterdir()), [])
+        cache.unlink()
+        cache.write_text('not a cache')
+        with self.assertRaises(ValueError):
+            backup._backup_cache(self.state, self.state)
+        self.assertEqual(cache.read_text(), 'not a cache')
+        cache.unlink()
+        self.assertEqual(backup._backup_cache(self.state, self.state), str(cache))
+        self.assertTrue(cache.is_dir() and not cache.is_symlink())
 
     def test_failed_backup_keeps_the_cache(self):
         backup.restic(self.config, ['init'])

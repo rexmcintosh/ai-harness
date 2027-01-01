@@ -207,12 +207,14 @@ while reading almost no file data. A test listing of 62 folders took 98 seconds
 without a cache, 37 seconds with an empty cache and 9 seconds with a warm one.
 
 The upload step therefore passes `--cache-dir ~/.local/state/restic-offsite/backup-cache`.
-The runner creates it with mode 700, replaces a link or file at that name with a
-real directory, excludes it from every snapshot and never removes it, also after a
-failed run. It holds encrypted copies of the repository index and of the packs that
+The runner creates it with mode 700, excludes it from every snapshot and never
+removes it, also after a failed run. If a link or a file has that name, the run fails
+at the upload stage and changes nothing there. It holds encrypted copies of the repository index and of the packs that
 hold folder listings: about 0.5 GB in January 2027 (463 MB of listing packs and
 57 MB of index). It grows with new folders and shrinks when Sunday's prune removes
-old packs. Only the upload uses it. Checks keep their own fresh cache.
+old packs. It has no size limit of its own: it can only hold copies of repository
+metadata, so it stays near that size. Only the upload uses it. Checks keep their own
+fresh cache.
 
 The folder is disposable. Delete it only while no backup runs
 (`systemctl --user is-active restic-offsite.service` prints `inactive` or `failed`).
@@ -365,8 +367,8 @@ A no-cache repository metadata check took about twelve minutes. The same check
 with a fresh temporary metadata cache completed in about one second. Automated
 verification now uses that private per-check cache and removes it on normal
 success or failure. SIGKILL or power loss can leave temporary files behind.
-Backups and probe restores continue without a persistent cache. (Since 2027-01-01 the upload keeps one; see
-[Backup cache](#backup-cache).)
+Until 2027-01-01, backups and probe restores ran without a persistent cache. Since
+then the upload keeps one; see [Backup cache](#backup-cache).
 
 Thirteen focused backup tests pass, including cache cleanup after verification
 success and failure. The full suite reports 2,157 passes, one skip, and the same
