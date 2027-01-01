@@ -177,6 +177,8 @@ writer for handoffs and expired asks.
 - `restic-offsite` ([offsite-backup](../offsite-backup/README.md)): daily 03:30 to
   Backblaze B2, 30 daily + 6 monthly, each run verified by a test restore.
   Last checked success: 2026-11-26 (finished 05:25).
+- The upload keeps a metadata cache of about 0.5 GB in
+  `~/.local/state/restic-offsite/backup-cache` (disposable; see the README's Backup cache).
 - Covers `/home/dev` only. Not a whole-machine image: system files and anything
   outside the home folder (for example `/opt`, `/var/lib`) need rebuilding first.
 
